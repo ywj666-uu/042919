@@ -133,6 +133,13 @@ def generate_quadratic_equation(seed):
         x_points.append(x)
         y_values.append(y)
     
+    if solution_type == "real_equal":
+        real_roots = [float(x1)]
+    elif solution_type == "real_distinct":
+        real_roots = [float(x1), float(x2)]
+    else:
+        real_roots = []
+    
     return {
         "type": "quadratic_equation",
         "equation_plain": equation_plain,
@@ -145,8 +152,7 @@ def generate_quadratic_equation(seed):
         "solution_text": solution_text,
         "x1": x1,
         "x2": x2,
-        "x1_float": float(x1),
-        "x2_float": float(x2),
+        "real_roots": real_roots,
         "graph_data": {
             "x_min": -x_range,
             "x_max": x_range,

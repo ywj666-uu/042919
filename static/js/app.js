@@ -11,8 +11,11 @@ const MathLabApp = (function() {
         zoomLevel: 1,
         xMin: -10,
         xMax: 10,
+        yMin: -10,
+        yMax: 10,
         showStats: false,
-        userAnswers: []
+        userAnswers: [],
+        mathJaxReady: false
     };
 
     const elements = {
@@ -48,11 +51,56 @@ const MathLabApp = (function() {
         resetViewBtn: document.getElementById('reset-view-btn')
     };
 
+    function waitForMathJax() {
+        return new Promise((resolve) => {
+            if (window.MathJax && window.MathJax.typeset) {
+                state.mathJaxReady = true;
+                resolve();
+                return;
+            }
+            
+            const checkInterval = setInterval(() => {
+                if (window.MathJax && window.MathJax.typeset) {
+                    clearInterval(checkInterval);
+                    state.mathJaxReady = true;
+                    resolve();
+                }
+            }, 100);
+            
+            setTimeout(() => {
+                clearInterval(checkInterval);
+                state.mathJaxReady = true;
+                resolve();
+            }, 5000);
+        });
+    }
+
+    function renderMathWithMathJax(element, latex) {
+        if (!element) return;
+        
+        const displayLatex = `\\[ ${latex} \\]`;
+        element.innerHTML = displayLatex;
+        
+        if (state.mathJaxReady && window.MathJax && window.MathJax.typeset) {
+            try {
+                window.MathJax.typeset([element]);
+            } catch (e) {
+                console.warn('MathJax typeset error:', e);
+                element.textContent = latex;
+            }
+        } else {
+            element.textContent = latex;
+        }
+    }
+
     function init() {
         loadStateFromStorage();
         setupEventListeners();
-        initializeUser().then(() => {
-            loadQuestion(state.questionIndex);
+        
+        waitForMathJax().then(() => {
+            initializeUser().then(() => {
+                loadQuestion(state.questionIndex);
+            });
         });
     }
 
@@ -140,7 +188,7 @@ const MathLabApp = (function() {
                     }
                 });
                 input.addEventListener('input', () => {
-                    updateUserMarkers();
+                    updateUserMarkersRealTime();
                 });
             }
         });
@@ -178,6 +226,15 @@ const MathLabApp = (function() {
             if (data.success) {
                 state.currentQuestion = data.question;
                 state.startTime = data.start_time;
+                
+                console.log('Loaded question:', {
+                    equation_latex: data.question.equation_latex,
+                    real_roots: data.question.real_roots,
+                    a: data.question.a,
+                    b: data.question.b,
+                    c: data.question.c
+                });
+                
                 updateQuestionDisplay(data.question);
                 updateQuestionCounter();
                 updateNavigationButtons();
@@ -195,10 +252,7 @@ const MathLabApp = (function() {
 
     function updateQuestionDisplay(question) {
         if (elements.mathEquation && question.equation_latex) {
-            katex.render(question.equation_latex, elements.mathEquation, {
-                displayMode: true,
-                throwOnError: false
-            });
+            renderMathWithMathJax(elements.mathEquation, question.equation_latex);
         }
 
         if (elements.discriminantValue) {
@@ -295,7 +349,11 @@ const MathLabApp = (function() {
             elements.visualHint.classList.remove('hidden');
         }
 
-        updateChartWithMarkers(data, userAnswers);
+        updateChartWithResults(data, userAnswers);
+    }
+
+    function calculateParabolaY(a, b, c, x) {
+        return a * x * x + b * x + c;
     }
 
     function renderGraph(question) {
@@ -306,7 +364,13 @@ const MathLabApp = (function() {
         const b = question.b;
         const c = question.c;
 
-        const baseRange = Math.max(Math.abs(question.x1), Math.abs(question.x2), 5);
+        const realRoots = question.real_roots || [];
+        let baseRange = 5;
+        
+        if (realRoots.length > 0) {
+            baseRange = Math.max(...realRoots.map(Math.abs), 5);
+        }
+        
         state.xMin = -baseRange - 3;
         state.xMax = baseRange + 3;
 
@@ -315,46 +379,43 @@ const MathLabApp = (function() {
         const step = (state.xMax - state.xMin) / 200;
 
         for (let x = state.xMin; x <= state.xMax; x += step) {
-            const y = a * x * x + b * x + c;
+            const y = calculateParabolaY(a, b, c, x);
             xPoints.push(x);
             yPoints.push(y);
         }
 
         const allY = yPoints.concat([0]);
-        const yMin = Math.min(...allY) - 5;
-        const yMax = Math.max(...allY) + 5;
+        state.yMin = Math.min(...allY) - 5;
+        state.yMax = Math.max(...allY) + 5;
 
         const datasets = [
             {
-                label: `y = ${a}x² + ${b > 0 ? '+' : ''}${b}x + ${c > 0 ? '+' : ''}${c}`,
+                label: `抛物线 y = ${a}x² + ${b > 0 ? '+' : ''}${b}x + ${c > 0 ? '+' : ''}${c}`,
                 data: xPoints.map((x, i) => ({ x: x, y: yPoints[i] })),
                 borderColor: '#6366f1',
                 backgroundColor: 'rgba(99, 102, 241, 0.1)',
                 borderWidth: 3,
                 pointRadius: 0,
                 fill: true,
-                tension: 0.1
+                tension: 0.1,
+                order: 3
             }
         ];
 
-        if (question.solution_type !== 'complex') {
-            const roots = [];
-            if (question.solution_type === 'real_equal') {
-                roots.push({ x: question.x1, y: 0 });
-            } else {
-                roots.push({ x: question.x1, y: 0 });
-                roots.push({ x: question.x2, y: 0 });
-            }
-
+        if (realRoots.length > 0) {
+            const rootPoints = realRoots.map(r => ({ x: r, y: 0 }));
+            
             datasets.push({
                 label: '真实根',
-                data: roots,
+                data: rootPoints,
                 backgroundColor: '#10b981',
-                borderColor: '#10b981',
-                pointRadius: 8,
-                pointHoverRadius: 12,
+                borderColor: '#059669',
+                borderWidth: 2,
+                pointRadius: 10,
+                pointHoverRadius: 14,
                 showLine: false,
-                pointStyle: 'circle'
+                pointStyle: 'circle',
+                order: 1
             });
         }
 
@@ -368,6 +429,10 @@ const MathLabApp = (function() {
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                animation: {
+                    duration: 500,
+                    easing: 'easeOutQuart'
+                },
                 interaction: {
                     mode: 'nearest',
                     intersect: false
@@ -385,7 +450,10 @@ const MathLabApp = (function() {
                         padding: 12,
                         callbacks: {
                             label: function(context) {
-                                return `(x: ${context.parsed.x.toFixed(2)}, y: ${context.parsed.y.toFixed(2)})`;
+                                const label = context.dataset.label || '';
+                                const x = context.parsed.x.toFixed(2);
+                                const y = context.parsed.y.toFixed(2);
+                                return `${label} (x: ${x}, y: ${y})`;
                             }
                         }
                     }
@@ -403,21 +471,27 @@ const MathLabApp = (function() {
                         },
                         ticks: {
                             color: '#94a3b8',
-                            stepSize: 2
+                            stepSize: 2,
+                            callback: function(value) {
+                                return value;
+                            }
                         }
                     },
                     y: {
                         type: 'linear',
                         position: 'center',
-                        min: yMin,
-                        max: yMax,
+                        min: state.yMin,
+                        max: state.yMax,
                         grid: {
                             color: 'rgba(71, 85, 105, 0.3)',
                             zeroLineColor: '#94a3b8',
                             zeroLineWidth: 2
                         },
                         ticks: {
-                            color: '#94a3b8'
+                            color: '#94a3b8',
+                            callback: function(value) {
+                                return value;
+                            }
                         }
                     }
                 }
@@ -425,37 +499,46 @@ const MathLabApp = (function() {
         });
     }
 
-    function updateUserMarkers() {
+    function updateUserMarkersRealTime() {
         if (!state.chart || !state.currentQuestion) return;
 
         const x1 = parseFloat(elements.answerX1?.value);
         const x2 = parseFloat(elements.answerX2?.value);
 
         const userPoints = [];
+        const userLabels = [];
+        
         if (!isNaN(x1)) {
             userPoints.push({ x: x1, y: 0 });
+            userLabels.push(`x₁ ≈ ${x1}`);
         }
         if (!isNaN(x2) && x2 !== x1) {
             userPoints.push({ x: x2, y: 0 });
+            userLabels.push(`x₂ ≈ ${x2}`);
         }
 
         let userDatasetIndex = -1;
         state.chart.data.datasets.forEach((ds, idx) => {
-            if (ds.label === '用户答案') {
+            if (ds.label && ds.label.startsWith('您的答案')) {
                 userDatasetIndex = idx;
             }
         });
 
         if (userPoints.length > 0) {
             const userDataset = {
-                label: '用户答案',
+                label: `您的答案: ${userLabels.join(', ')}`,
                 data: userPoints,
                 backgroundColor: '#f59e0b',
-                borderColor: '#f59e0b',
-                pointRadius: 10,
-                pointHoverRadius: 14,
+                borderColor: '#d97706',
+                borderWidth: 2,
+                pointRadius: 12,
+                pointHoverRadius: 16,
+                showLine: false,
                 pointStyle: 'triangle',
-                showLine: false
+                order: 2,
+                animation: {
+                    duration: 300
+                }
             };
 
             if (userDatasetIndex >= 0) {
@@ -467,11 +550,80 @@ const MathLabApp = (function() {
             state.chart.data.datasets.splice(userDatasetIndex, 1);
         }
 
-        state.chart.update();
+        state.chart.update('none');
     }
 
-    function updateChartWithMarkers(result, userAnswers) {
-        updateUserMarkers();
+    function updateChartWithResults(result, userAnswers) {
+        if (!state.chart || !state.currentQuestion) return;
+
+        const a = state.currentQuestion.a;
+        const b = state.currentQuestion.b;
+        const c = state.currentQuestion.c;
+
+        let errorDatasetIndex = -1;
+        state.chart.data.datasets.forEach((ds, idx) => {
+            if (ds.label === '误差线') {
+                errorDatasetIndex = idx;
+            }
+        });
+
+        const errorLines = [];
+        
+        if (userAnswers.x1 !== null && !isNaN(userAnswers.x1)) {
+            const realRoots = state.currentQuestion.real_roots || [];
+            if (realRoots.length > 0) {
+                let nearestRoot = realRoots[0];
+                let minDist = Math.abs(userAnswers.x1 - realRoots[0]);
+                
+                for (const root of realRoots) {
+                    const dist = Math.abs(userAnswers.x1 - root);
+                    if (dist < minDist) {
+                        minDist = dist;
+                        nearestRoot = root;
+                    }
+                }
+                
+                errorLines.push({ x: userAnswers.x1, y: 0 });
+                errorLines.push({ x: nearestRoot, y: 0 });
+            }
+        }
+
+        if (errorLines.length >= 2) {
+            const errorDataset = {
+                label: '误差线',
+                data: errorLines,
+                borderColor: result.is_correct ? '#10b981' : '#ef4444',
+                borderWidth: 3,
+                borderDash: [8, 4],
+                pointRadius: 0,
+                showLine: true,
+                order: 4
+            };
+
+            if (errorDatasetIndex >= 0) {
+                state.chart.data.datasets[errorDatasetIndex] = errorDataset;
+            } else {
+                state.chart.data.datasets.push(errorDataset);
+            }
+        } else if (errorDatasetIndex >= 0) {
+            state.chart.data.datasets.splice(errorDatasetIndex, 1);
+        }
+
+        let userDatasetIndex = -1;
+        state.chart.data.datasets.forEach((ds, idx) => {
+            if (ds.label && ds.label.startsWith('您的答案')) {
+                userDatasetIndex = idx;
+            }
+        });
+
+        if (userDatasetIndex >= 0) {
+            const color = result.is_correct ? '#10b981' : 
+                         (result.partial_correct ? '#f59e0b' : '#ef4444');
+            state.chart.data.datasets[userDatasetIndex].backgroundColor = color;
+            state.chart.data.datasets[userDatasetIndex].borderColor = color;
+        }
+
+        state.chart.update('active');
     }
 
     function adjustZoom(delta) {
@@ -480,27 +632,52 @@ const MathLabApp = (function() {
         state.zoomLevel = Math.max(0.5, Math.min(5, state.zoomLevel + delta));
         
         const centerX = (state.xMin + state.xMax) / 2;
-        const range = (state.xMax - state.xMin) / state.zoomLevel;
+        const centerY = (state.yMin + state.yMax) / 2;
+        const xRange = (state.xMax - state.xMin) / state.zoomLevel;
+        const yRange = (state.yMax - state.yMin) / state.zoomLevel;
         
-        const newMin = centerX - range / 2;
-        const newMax = centerX + range / 2;
+        state.chart.options.scales.x.min = centerX - xRange / 2;
+        state.chart.options.scales.x.max = centerX + xRange / 2;
+        state.chart.options.scales.y.min = centerY - yRange / 2;
+        state.chart.options.scales.y.max = centerY + yRange / 2;
         
-        state.chart.options.scales.x.min = newMin;
-        state.chart.options.scales.x.max = newMax;
-        state.chart.update();
+        state.chart.update('active');
     }
 
     function resetView() {
         if (!state.chart || !state.currentQuestion) return;
         
-        const baseRange = Math.max(Math.abs(state.currentQuestion.x1), Math.abs(state.currentQuestion.x2), 5);
+        const realRoots = state.currentQuestion.real_roots || [];
+        let baseRange = 5;
+        
+        if (realRoots.length > 0) {
+            baseRange = Math.max(...realRoots.map(Math.abs), 5);
+        }
+        
         state.xMin = -baseRange - 3;
         state.xMax = baseRange + 3;
         state.zoomLevel = 1;
         
+        const a = state.currentQuestion.a;
+        const b = state.currentQuestion.b;
+        const c = state.currentQuestion.c;
+        
+        const yValues = [];
+        const step = (state.xMax - state.xMin) / 100;
+        for (let x = state.xMin; x <= state.xMax; x += step) {
+            yValues.push(a * x * x + b * x + c);
+        }
+        
+        const allY = yValues.concat([0]);
+        state.yMin = Math.min(...allY) - 5;
+        state.yMax = Math.max(...allY) + 5;
+        
         state.chart.options.scales.x.min = state.xMin;
         state.chart.options.scales.x.max = state.xMax;
-        state.chart.update();
+        state.chart.options.scales.y.min = state.yMin;
+        state.chart.options.scales.y.max = state.yMax;
+        
+        state.chart.update('active');
     }
 
     async function submitAnswer() {
@@ -551,29 +728,30 @@ const MathLabApp = (function() {
         if (!state.currentQuestion) return;
 
         const q = state.currentQuestion;
+        const realRoots = q.real_roots || [];
         
-        if (elements.answerX1) {
-            elements.answerX1.value = q.x1;
+        if (elements.answerX1 && realRoots.length > 0) {
+            elements.answerX1.value = realRoots[0];
         }
-        if (elements.answerX2 && q.solution_type !== 'real_equal') {
-            elements.answerX2.value = q.x2;
+        if (elements.answerX2 && realRoots.length > 1) {
+            elements.answerX2.value = realRoots[1];
         } else if (elements.answerX2) {
             elements.answerX2.value = '';
         }
 
-        updateUserMarkers();
+        updateUserMarkersRealTime();
 
         const fakeResult = {
             is_correct: true,
             partial_correct: true,
             message: '答案已显示',
             error_x1: 0,
-            error_x2: q.solution_type === 'real_equal' ? null : 0
+            error_x2: realRoots.length > 1 ? 0 : null
         };
 
         const userAnswers = {
-            x1: q.x1,
-            x2: q.solution_type === 'real_equal' ? null : q.x2
+            x1: realRoots[0],
+            x2: realRoots.length > 1 ? realRoots[1] : null
         };
 
         showResult(fakeResult, userAnswers);
@@ -678,7 +856,8 @@ const MathLabApp = (function() {
     }
 
     return {
-        init: init
+        init: init,
+        renderMath: renderMathWithMathJax
     };
 
 })();
