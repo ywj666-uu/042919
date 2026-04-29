@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>可视化数学实验室 - 智能出题系统</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+    
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    
+    <script src="{{ url_for('static', filename='js/canvasEngine.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/threeEngine.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/audioEngine.js') }}"></script>
+    
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$'], ['\\(', '\\)']],
+                displayMath: [['$$', '$$'], ['\\[', '\\]']],
+                processEscapes: true
+            },
+            options: {
+                skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre']
+            },
+            startup: {
+                pageReady: () => {
+                    return MathJax.startup.defaultPageReady();
+                }
+            }
+        };
+    </script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="lab-container">
+        <header class="lab-header">
+            <div class="logo-section">
+                <div class="logo-icon">
+                    <span>∫</span>
+                </div>
+                <div class="title-text">
+                    <h1>可视化数学实验室</h1>
+                    <p class="subtitle">Visual Math Laboratory</p>
+                </div>
+            </div>
+            <div class="status-bar">
+                <span id="user-id-display">访客ID: 生成中...</span>
+                <span id="question-counter">题目: 1 / ∞</span>
+                <span id="connection-status" class="connection-status">
+                    <span class="connection-dot" id="connection-dot"></span>
+                    <span id="connection-text">连接中...</span>
+                </span>
+                <span id="voice-status" class="voice-status hidden">
+                    <span class="voice-indicator"></span>
+                    <span id="voice-text">正在听...</span>
+                </span>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <div class="split-layout">
+                <div class="left-panel">
+                    <div class="question-card">
+                        <div class="card-header">
+                            <span class="question-type-badge">一元二次方程</span>
+                            <div class="navigation-controls">
+                                <button id="prev-btn" class="nav-btn" title="上一题">
+                                    <span class="nav-icon">◀</span>
+                                </button>
+                                <button id="next-btn" class="nav-btn" title="下一题">
+                                    <span class="nav-icon">▶</span>
+                                </button>
+                            </div>
+                        </div>
+                        
+                        <div class="question-display">
+                            <div class="question-label">求解方程</div>
+                            <div id="math-equation" class="math-display"></div>
+                        </div>
+
+                        <div class="answer-section">
+                            <div class="input-group">
+                                <label for="user-answer">
+                                    输入根的值
+                                    <span class="voice-hint">或点击麦克风语音输入</span>
+                                </label>
+                                <div class="answer-inputs">
+                                    <div class="input-voice-wrapper">
+                                        <input type="number" id="answer-x1" placeholder="x₁" step="any">
+                                        <button id="voice-btn-x1" class="voice-input-btn" title="语音输入x₁">
+                                            <span class="mic-icon">🎤</span>
+                                        </button>
+                                    </div>
+                                    <span class="separator">,</span>
+                                    <div class="input-voice-wrapper">
+                                        <input type="number" id="answer-x2" placeholder="x₂" step="any">
+                                        <button id="voice-btn-x2" class="voice-input-btn" title="语音输入x₂">
+                                            <span class="mic-icon">🎤</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="voice-command-section">
+                                <div class="voice-command-label">
+                                    <span>🎙️ 语音助手</span>
+                                    <span class="voice-status-text" id="voice-command-status">就绪</span>
+                                </div>
+                                <div class="voice-command-input">
+                                    <button id="voice-command-btn" class="voice-command-btn">
+                                        <span class="big-mic">🎙️</span>
+                                        <span class="voice-command-text">按住说话</span>
+                                    </button>
+                                    <div class="voice-command-hints">
+                                        <span class="hint-tag">试试: "x1等于3"</span>
+                                        <span class="hint-tag">试试: "为什么开口向上"</span>
+                                        <span class="hint-tag">试试: "提交答案"</span>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="action-buttons">
+                                <button id="submit-btn" class="btn btn-primary">
+                                    <span class="btn-icon">✓</span> 提交答案
+                                </button>
+                                <button id="reveal-btn" class="btn btn-secondary">
+                                    <span class="btn-icon">?</span> 显示答案
+                                </button>
+                                <button id="stats-btn" class="btn btn-info">
+                                    <span class="btn-icon">📊</span> 统计数据
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="info-panel">
+                            <div class="info-item">
+                                <span class="info-label">判别式:</span>
+                                <span id="discriminant-value" class="info-value">Δ = ?</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label">用时:</span>
+                                <span id="timer" class="info-value">00:00</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label">系数:</span>
+                                <span id="coefficients" class="info-value">a=?, b=?, c=?</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="ai-conversation-card" class="ai-conversation-card hidden">
+                        <div class="card-header ai-header">
+                            <span class="ai-assistant-badge">🤖 AI助教</span>
+                            <button id="close-ai-btn" class="close-btn">✕</button>
+                        </div>
+                        <div class="ai-conversation-body" id="ai-conversation-body">
+                            <div class="ai-message ai-message-assistant">
+                                <div class="ai-avatar">🤖</div>
+                                <div class="ai-message-content">
+                                    <p>你好！我是你的数学AI助教。有什么问题吗？</p>
+                                    <p class="ai-hint">你可以问我：<br>
+                                    • "这个方程的图像为什么开口向上？"<br>
+                                    • "判别式Δ=0意味着什么？"<br>
+                                    • "一元二次方程有几种解法？"</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="result-card" class="result-card hidden">
+                        <div id="result-header" class="result-header">
+                            <span id="result-icon"></span>
+                            <span id="result-title">结果</span>
+                        </div>
+                        <div class="result-body">
+                            <div class="result-row">
+                                <span class="result-label">您的答案:</span>
+                                <span id="user-answer-display" class="result-value">-</span>
+                            </div>
+                            <div class="result-row">
+                                <span class="result-label">正确答案:</span>
+                                <span id="correct-answer-display" class="result-value">-</span>
+                            </div>
+                            <div class="result-row">
+                                <span class="result-label">误差分析:</span>
+                                <span id="error-analysis" class="result-value">-</span>
+                            </div>
+                            <div id="visual-hint" class="visual-hint hidden">
+                                <p>💡 提示: 观察图表中曲线与x轴的交点位置</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="right-panel">
+                    <div class="graph-card">
+                        <div class="card-header">
+                            <span class="graph-title">函数图像</span>
+                            <div class="graph-controls">
+                                <button id="mode-2d-btn" class="graph-btn active" title="2D模式">2D</button>
+                                <button id="mode-3d-btn" class="graph-btn" title="3D立体模式">3D</button>
+                                <button id="vr-btn" class="graph-btn" title="VR模式" disabled>VR</button>
+                                <button id="ar-btn" class="graph-btn" title="AR模式" disabled>AR</button>
+                                <span class="control-separator"></span>
+                                <button id="audio-play-btn" class="graph-btn" title="播放方程声音">🔊</button>
+                                <button id="volume-btn" class="graph-btn" title="音量">🔈</button>
+                                <span class="control-separator"></span>
+                                <button id="zoom-in-btn" class="graph-btn" title="放大">+</button>
+                                <button id="zoom-out-btn" class="graph-btn" title="缩小">−</button>
+                                <button id="reset-view-btn" class="graph-btn" title="重置视图">⟲</button>
+                            </div>
+                        </div>
+                        <div class="graph-container">
+                            <canvas id="function-graph"></canvas>
+                            <div id="three-container" class="three-container hidden"></div>
+                        </div>
+                        <div class="graph-legend">
+                            <div class="legend-item">
+                                <span class="legend-color color-parabola"></span>
+                                <span>抛物线 y = ax² + bx + c</span>
+                            </div>
+                            <div class="legend-item">
+                                <span class="legend-color color-correct"></span>
+                                <span>真实根位置</span>
+                            </div>
+                            <div class="legend-item">
+                                <span class="legend-color color-user"></span>
+                                <span>您的答案位置</span>
+                            </div>
+                            <div class="legend-item">
+                                <span class="legend-color color-axis"></span>
+                                <span>坐标轴</span>
+                            </div>
+                        </div>
+                        <div id="audio-info-panel" class="audio-info-panel hidden">
+                            <div class="audio-header">
+                                <span class="audio-title">🎵 方程音频映射</span>
+                                <button id="close-audio-btn" class="close-btn">✕</button>
+                            </div>
+                            <div class="audio-mappings">
+                                <div class="mapping-item">
+                                    <span class="mapping-label">系数 a:</span>
+                                    <span id="audio-a-mapping" class="mapping-value">基音频率</span>
+                                </div>
+                                <div class="mapping-item">
+                                    <span class="mapping-label">系数 b:</span>
+                                    <span id="audio-b-mapping" class="mapping-value">颤音深度</span>
+                                </div>
+                                <div class="mapping-item">
+                                    <span class="mapping-label">系数 c:</span>
+                                    <span id="audio-c-mapping" class="mapping-value">滤波器截止频率</span>
+                                </div>
+                                <div class="mapping-item">
+                                    <span class="mapping-label">判别式:</span>
+                                    <span id="audio-delta-mapping" class="mapping-value">音色和谐度</span>
+                                </div>
+                            </div>
+                            <div id="audio-description" class="audio-description">
+                                点击播放按钮试听方程的声音
+                            </div>
+                            <div class="audio-controls">
+                                <div class="volume-control">
+                                    <span class="vol-label">音量:</span>
+                                    <input type="range" id="volume-slider" min="0" max="100" value="50">
+                                    <span id="volume-value">50%</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="xr-info-panel" class="xr-info-panel hidden">
+                            <div class="xr-header">
+                                <span class="xr-title">🥽 虚拟/增强现实</span>
+                                <button id="close-xr-btn" class="close-btn">✕</button>
+                            </div>
+                            <div class="xr-hints">
+                                <p><strong>VR模式:</strong> 需要支持WebXR的VR设备（如Oculus Quest）</p>
+                                <p><strong>AR模式:</strong> 需要支持WebXR的AR设备或手机</p>
+                                <p><strong>交互方式:</strong> 通过控制器"捏住"抛物线顶点进行拖拽调整</p>
+                                <p><strong>手势:</strong> 触发器=选择/抓取，触摸板=移动/缩放</p>
+                            </div>
+                            <div class="xr-status">
+                                <span id="xr-status-text">检查设备支持中...</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="stats-panel" class="stats-card hidden">
+                        <div class="card-header">
+                            <span class="stats-title">学习统计</span>
+                        </div>
+                        <div class="stats-grid">
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-total">0</div>
+                                <div class="stat-label">总答题数</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-correct">0</div>
+                                <div class="stat-label">正确数</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-accuracy">0%</div>
+                                <div class="stat-label">正确率</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-avg-time">0s</div>
+                                <div class="stat-label">平均用时</div>
+                            </div>
+                        </div>
+                        <div class="history-section">
+                            <h4>最近记录</h4>
+                            <div id="history-list" class="history-list"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
