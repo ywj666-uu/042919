@@ -7,9 +7,13 @@
     
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+    
     <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     
     <script src="{{ url_for('static', filename='js/canvasEngine.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/threeEngine.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/audioEngine.js') }}"></script>
     
     <script>
         window.MathJax = {
@@ -198,6 +202,14 @@
                         <div class="card-header">
                             <span class="graph-title">函数图像</span>
                             <div class="graph-controls">
+                                <button id="mode-2d-btn" class="graph-btn active" title="2D模式">2D</button>
+                                <button id="mode-3d-btn" class="graph-btn" title="3D立体模式">3D</button>
+                                <button id="vr-btn" class="graph-btn" title="VR模式" disabled>VR</button>
+                                <button id="ar-btn" class="graph-btn" title="AR模式" disabled>AR</button>
+                                <span class="control-separator"></span>
+                                <button id="audio-play-btn" class="graph-btn" title="播放方程声音">🔊</button>
+                                <button id="volume-btn" class="graph-btn" title="音量">🔈</button>
+                                <span class="control-separator"></span>
                                 <button id="zoom-in-btn" class="graph-btn" title="放大">+</button>
                                 <button id="zoom-out-btn" class="graph-btn" title="缩小">−</button>
                                 <button id="reset-view-btn" class="graph-btn" title="重置视图">⟲</button>
@@ -205,6 +217,7 @@
                         </div>
                         <div class="graph-container">
                             <canvas id="function-graph"></canvas>
+                            <div id="three-container" class="three-container hidden"></div>
                         </div>
                         <div class="graph-legend">
                             <div class="legend-item">
@@ -222,6 +235,55 @@
                             <div class="legend-item">
                                 <span class="legend-color color-axis"></span>
                                 <span>坐标轴</span>
+                            </div>
+                        </div>
+                        <div id="audio-info-panel" class="audio-info-panel hidden">
+                            <div class="audio-header">
+                                <span class="audio-title">🎵 方程音频映射</span>
+                                <button id="close-audio-btn" class="close-btn">✕</button>
+                            </div>
+                            <div class="audio-mappings">
+                                <div class="mapping-item">
+                                    <span class="mapping-label">系数 a:</span>
+                                    <span id="audio-a-mapping" class="mapping-value">基音频率</span>
+                                </div>
+                                <div class="mapping-item">
+                                    <span class="mapping-label">系数 b:</span>
+                                    <span id="audio-b-mapping" class="mapping-value">颤音深度</span>
+                                </div>
+                                <div class="mapping-item">
+                                    <span class="mapping-label">系数 c:</span>
+                                    <span id="audio-c-mapping" class="mapping-value">滤波器截止频率</span>
+                                </div>
+                                <div class="mapping-item">
+                                    <span class="mapping-label">判别式:</span>
+                                    <span id="audio-delta-mapping" class="mapping-value">音色和谐度</span>
+                                </div>
+                            </div>
+                            <div id="audio-description" class="audio-description">
+                                点击播放按钮试听方程的声音
+                            </div>
+                            <div class="audio-controls">
+                                <div class="volume-control">
+                                    <span class="vol-label">音量:</span>
+                                    <input type="range" id="volume-slider" min="0" max="100" value="50">
+                                    <span id="volume-value">50%</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="xr-info-panel" class="xr-info-panel hidden">
+                            <div class="xr-header">
+                                <span class="xr-title">🥽 虚拟/增强现实</span>
+                                <button id="close-xr-btn" class="close-btn">✕</button>
+                            </div>
+                            <div class="xr-hints">
+                                <p><strong>VR模式:</strong> 需要支持WebXR的VR设备（如Oculus Quest）</p>
+                                <p><strong>AR模式:</strong> 需要支持WebXR的AR设备或手机</p>
+                                <p><strong>交互方式:</strong> 通过控制器"捏住"抛物线顶点进行拖拽调整</p>
+                                <p><strong>手势:</strong> 触发器=选择/抓取，触摸板=移动/缩放</p>
+                            </div>
+                            <div class="xr-status">
+                                <span id="xr-status-text">检查设备支持中...</span>
                             </div>
                         </div>
                     </div>

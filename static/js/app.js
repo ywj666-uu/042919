@@ -7,7 +7,10 @@ const MathLabApp = (function() {
         RECONNECT_ATTEMPTS: 10,
         RECONNECT_DELAY: 2000,
         RECONNECT_DELAY_MAX: 10000,
-        USE_CANVAS_ENGINE: true
+        USE_CANVAS_ENGINE: true,
+        USE_THREE_ENGINE: true,
+        USE_AUDIO_ENGINE: true,
+        DEFAULT_RENDER_MODE: '2d'
     };
 
     let state = {
@@ -18,6 +21,9 @@ const MathLabApp = (function() {
         timerInterval: null,
         chart: null,
         canvasEngine: null,
+        threeEngine: null,
+        audioEngine: null,
+        renderMode: CONFIG.DEFAULT_RENDER_MODE,
         zoomLevel: 1,
         xMin: -10,
         xMax: 10,
@@ -36,7 +42,10 @@ const MathLabApp = (function() {
         reconnectAttempts: 0,
         reconnectDelay: CONFIG.RECONNECT_DELAY,
         heartbeatTimer: null,
-        pendingRequests: []
+        pendingRequests: [],
+        xrSupported: false,
+        vrSupported: false,
+        arSupported: false
     };
 
     const elements = {
@@ -81,7 +90,23 @@ const MathLabApp = (function() {
         closeAiBtn: document.getElementById('close-ai-btn'),
         connectionDot: document.getElementById('connection-dot'),
         connectionText: document.getElementById('connection-text'),
-        connectionStatus: document.getElementById('connection-status')
+        connectionStatus: document.getElementById('connection-status'),
+        mode2dBtn: document.getElementById('mode-2d-btn'),
+        mode3dBtn: document.getElementById('mode-3d-btn'),
+        vrBtn: document.getElementById('vr-btn'),
+        arBtn: document.getElementById('ar-btn'),
+        audioPlayBtn: document.getElementById('audio-play-btn'),
+        volumeBtn: document.getElementById('volume-btn'),
+        threeContainer: document.getElementById('three-container'),
+        functionGraph: document.getElementById('function-graph'),
+        audioInfoPanel: document.getElementById('audio-info-panel'),
+        closeAudioBtn: document.getElementById('close-audio-btn'),
+        audioDescription: document.getElementById('audio-description'),
+        volumeSlider: document.getElementById('volume-slider'),
+        volumeValue: document.getElementById('volume-value'),
+        xrInfoPanel: document.getElementById('xr-info-panel'),
+        closeXrBtn: document.getElementById('close-xr-btn'),
+        xrStatusText: document.getElementById('xr-status-text')
     };
 
     const VoiceParser = {
@@ -745,6 +770,16 @@ const MathLabApp = (function() {
             initCanvasEngine();
         }
         
+        if (CONFIG.USE_THREE_ENGINE) {
+            initThreeEngine();
+        }
+        
+        if (CONFIG.USE_AUDIO_ENGINE) {
+            initAudioEngine();
+        }
+        
+        checkXRSupport();
+        
         waitForMathJax().then(() => {
             WebSocketManager.init();
             
@@ -761,6 +796,22 @@ const MathLabApp = (function() {
             elements.closeAiBtn.addEventListener('click', () => {
                 if (elements.aiConversationCard) {
                     elements.aiConversationCard.classList.add('hidden');
+                }
+            });
+        }
+        
+        if (elements.closeAudioBtn) {
+            elements.closeAudioBtn.addEventListener('click', () => {
+                if (elements.audioInfoPanel) {
+                    elements.audioInfoPanel.classList.add('hidden');
+                }
+            });
+        }
+        
+        if (elements.closeXrBtn) {
+            elements.closeXrBtn.addEventListener('click', () => {
+                if (elements.xrInfoPanel) {
+                    elements.xrInfoPanel.classList.add('hidden');
                 }
             });
         }
@@ -832,6 +883,212 @@ const MathLabApp = (function() {
         });
 
         console.log('[CanvasEngine] Initialized successfully');
+    }
+
+    function initThreeEngine() {
+        const container = elements.threeContainer;
+        if (!container || typeof ThreeEngine === 'undefined') {
+            console.warn('ThreeEngine not available, skipping initialization');
+            CONFIG.USE_THREE_ENGINE = false;
+            return;
+        }
+
+        if (typeof THREE === 'undefined') {
+            console.warn('Three.js library not loaded, skipping ThreeEngine initialization');
+            CONFIG.USE_THREE_ENGINE = false;
+            return;
+        }
+
+        console.log('[ThreeEngine] Initializing...');
+        state.threeEngine = ThreeEngine;
+        
+        if (state.renderMode === '3d') {
+            container.classList.remove('hidden');
+            if (elements.functionGraph) {
+                elements.functionGraph.style.display = 'none';
+            }
+            state.threeEngine.init(container);
+        }
+
+        state.threeEngine.setCallback('onCoefficientsChange', function(coeffs) {
+            if (state.currentQuestion) {
+                state.currentQuestion.a = coeffs.a;
+                state.currentQuestion.b = coeffs.b;
+                state.currentQuestion.c = coeffs.c;
+
+                if (elements.coefficients) {
+                    elements.coefficients.textContent = `a=${coeffs.a.toFixed(2)}, b=${coeffs.b.toFixed(2)}, c=${coeffs.c.toFixed(2)}`;
+                }
+
+                const discriminant = coeffs.b * coeffs.b - 4 * coeffs.a * coeffs.c;
+                if (elements.discriminantValue) {
+                    let deltaText = `Δ = ${discriminant.toFixed(2)}`;
+                    if (discriminant > 0) {
+                        deltaText += ' (两个实根)';
+                    } else if (Math.abs(discriminant) < 0.0001) {
+                        deltaText += ' (一个重根)';
+                    } else {
+                        deltaText += ' (复数根)';
+                    }
+                    elements.discriminantValue.textContent = deltaText;
+                }
+
+                updateEquationLatex(coeffs.a, coeffs.b, coeffs.c);
+                updateAudioCoefficients(coeffs.a, coeffs.b, coeffs.c);
+
+                if (state.socket && state.socket.connected) {
+                    WebSocketManager.emit('drag_update', {
+                        user_id: state.userId,
+                        a: coeffs.a,
+                        b: coeffs.b,
+                        c: coeffs.c
+                    });
+                }
+            }
+        });
+
+        state.threeEngine.setCallback('onUserRootsChange', function(roots) {
+            if (elements.answerX1 && roots[0] !== null) {
+                elements.answerX1.value = roots[0].toFixed(2);
+            }
+            if (elements.answerX2 && roots[1] !== null) {
+                elements.answerX2.value = roots[1].toFixed(2);
+            }
+        });
+
+        state.threeEngine.setCallback('onGrabStart', function(targetType) {
+            console.log('[ThreeEngine] Grab started:', targetType);
+            if (state.audioEngine) {
+                state.audioEngine.playNote(440, 0.1, 'sine');
+            }
+        });
+
+        state.threeEngine.setCallback('onGrabEnd', function() {
+            console.log('[ThreeEngine] Grab ended');
+            if (state.audioEngine) {
+                state.audioEngine.playNote(660, 0.1, 'triangle');
+            }
+        });
+
+        console.log('[ThreeEngine] Initialized successfully');
+    }
+
+    function initAudioEngine() {
+        if (typeof AudioEngine === 'undefined') {
+            console.warn('AudioEngine not available, skipping initialization');
+            CONFIG.USE_AUDIO_ENGINE = false;
+            return;
+        }
+
+        console.log('[AudioEngine] Initializing...');
+        state.audioEngine = AudioEngine;
+        state.audioEngine.init();
+
+        console.log('[AudioEngine] Initialized successfully');
+    }
+
+    function updateAudioCoefficients(a, b, c) {
+        if (state.audioEngine) {
+            state.audioEngine.setCoefficients(a, b, c);
+            
+            if (state.audioEngine.isPlaying()) {
+                state.audioEngine.playEquationSound();
+            }
+        }
+    }
+
+    function checkXRSupport() {
+        if (!navigator.xr) {
+            console.log('[XR] WebXR not supported in this browser');
+            state.xrSupported = false;
+            updateXRButtons(false);
+            return;
+        }
+
+        console.log('[XR] Checking WebXR support...');
+
+        Promise.all([
+            navigator.xr.isSessionSupported('immersive-vr').catch(() => false),
+            navigator.xr.isSessionSupported('immersive-ar').catch(() => false)
+        ]).then(([vrSupported, arSupported]) => {
+            state.xrSupported = vrSupported || arSupported;
+            state.vrSupported = vrSupported;
+            state.arSupported = arSupported;
+
+            console.log('[XR] VR supported:', vrSupported);
+            console.log('[XR] AR supported:', arSupported);
+
+            updateXRButtons(state.xrSupported);
+
+            if (elements.xrStatusText) {
+                if (vrSupported || arSupported) {
+                    elements.xrStatusText.textContent = 'WebXR支持已检测到';
+                    elements.xrStatusText.className = 'supported';
+                } else {
+                    elements.xrStatusText.textContent = '当前设备不支持WebXR';
+                    elements.xrStatusText.className = 'not-supported';
+                }
+            }
+        }).catch((error) => {
+            console.error('[XR] Error checking support:', error);
+            state.xrSupported = false;
+            updateXRButtons(false);
+        });
+    }
+
+    function updateXRButtons(supported) {
+        if (elements.vrBtn) {
+            elements.vrBtn.disabled = !state.vrSupported;
+        }
+        if (elements.arBtn) {
+            elements.arBtn.disabled = !state.arSupported;
+        }
+    }
+
+    function switchRenderMode(mode) {
+        if (state.renderMode === mode) return;
+
+        console.log('[MathLabApp] Switching render mode to:', mode);
+        state.renderMode = mode;
+
+        if (elements.mode2dBtn) {
+            elements.mode2dBtn.classList.toggle('active', mode === '2d');
+        }
+        if (elements.mode3dBtn) {
+            elements.mode3dBtn.classList.toggle('active', mode === '3d');
+        }
+
+        if (mode === '2d') {
+            if (elements.threeContainer) {
+                elements.threeContainer.classList.add('hidden');
+            }
+            if (elements.functionGraph) {
+                elements.functionGraph.style.display = 'block';
+            }
+
+            if (state.currentQuestion) {
+                renderGraph(state.currentQuestion);
+            }
+        } else if (mode === '3d') {
+            if (elements.functionGraph) {
+                elements.functionGraph.style.display = 'none';
+            }
+            if (elements.threeContainer) {
+                elements.threeContainer.classList.remove('hidden');
+            }
+
+            if (!state.threeEngine) {
+                initThreeEngine();
+            }
+
+            if (state.currentQuestion && state.threeEngine) {
+                state.threeEngine.setCoefficients(
+                    state.currentQuestion.a,
+                    state.currentQuestion.b,
+                    state.currentQuestion.c
+                );
+            }
+        }
     }
 
     function updateEquationLatex(a, b, c) {
@@ -963,6 +1220,159 @@ const MathLabApp = (function() {
                 });
             }
         });
+
+        if (elements.mode2dBtn) {
+            elements.mode2dBtn.addEventListener('click', () => switchRenderMode('2d'));
+        }
+        if (elements.mode3dBtn) {
+            elements.mode3dBtn.addEventListener('click', () => switchRenderMode('3d'));
+        }
+
+        if (elements.vrBtn) {
+            elements.vrBtn.addEventListener('click', startVR);
+        }
+        if (elements.arBtn) {
+            elements.arBtn.addEventListener('click', startAR);
+        }
+
+        if (elements.audioPlayBtn) {
+            elements.audioPlayBtn.addEventListener('click', toggleAudioPlay);
+        }
+        if (elements.volumeBtn) {
+            elements.volumeBtn.addEventListener('click', toggleAudioPanel);
+        }
+
+        if (elements.volumeSlider) {
+            elements.volumeSlider.addEventListener('input', (e) => {
+                const value = e.target.value / 100;
+                if (state.audioEngine) {
+                    state.audioEngine.setVolume(value);
+                }
+                if (elements.volumeValue) {
+                    elements.volumeValue.textContent = `${e.target.value}%`;
+                }
+            });
+        }
+    }
+
+    function startVR() {
+        if (!state.threeEngine || !state.vrSupported) {
+            console.warn('[VR] VR not supported or ThreeEngine not initialized');
+            return;
+        }
+
+        state.threeEngine.startXR('immersive-vr').then((success) => {
+            if (success) {
+                console.log('[VR] VR session started');
+                state.renderMode = 'vr';
+                if (state.audioEngine) {
+                    state.audioEngine.playNote(880, 0.2, 'sine');
+                }
+            } else {
+                console.error('[VR] Failed to start VR session');
+            }
+        });
+    }
+
+    function startAR() {
+        if (!state.threeEngine || !state.arSupported) {
+            console.warn('[AR] AR not supported or ThreeEngine not initialized');
+            return;
+        }
+
+        state.threeEngine.startXR('immersive-ar').then((success) => {
+            if (success) {
+                console.log('[AR] AR session started');
+                state.renderMode = 'ar';
+                if (state.audioEngine) {
+                    state.audioEngine.playNote(880, 0.2, 'sine');
+                }
+            } else {
+                console.error('[AR] Failed to start AR session');
+            }
+        });
+    }
+
+    function toggleAudioPlay() {
+        if (!state.audioEngine) {
+            console.warn('[Audio] AudioEngine not initialized');
+            initAudioEngine();
+            if (!state.audioEngine) return;
+        }
+
+        if (state.currentQuestion) {
+            state.audioEngine.setCoefficients(
+                state.currentQuestion.a,
+                state.currentQuestion.b,
+                state.currentQuestion.c
+            );
+        }
+
+        state.audioEngine.togglePlay();
+
+        if (elements.audioPlayBtn) {
+            if (state.audioEngine.isPlaying()) {
+                elements.audioPlayBtn.textContent = '🔇';
+                elements.audioPlayBtn.title = '停止播放';
+            } else {
+                elements.audioPlayBtn.textContent = '🔊';
+                elements.audioPlayBtn.title = '播放方程声音';
+            }
+        }
+
+        updateAudioDescription();
+    }
+
+    function toggleAudioPanel() {
+        if (elements.audioInfoPanel) {
+            elements.audioInfoPanel.classList.toggle('hidden');
+            if (!elements.audioInfoPanel.classList.contains('hidden')) {
+                updateAudioDescription();
+            }
+        }
+    }
+
+    function updateAudioDescription() {
+        if (!state.audioEngine) return;
+
+        const description = state.audioEngine.getEquationDescription();
+        if (elements.audioDescription) {
+            elements.audioDescription.textContent = description;
+        }
+
+        if (state.currentQuestion) {
+            const a = state.currentQuestion.a;
+            const b = state.currentQuestion.b;
+            const c = state.currentQuestion.c;
+
+            if (elements.audioAMapping) {
+                const baseFreq = mapCoefficientToFrequency(a);
+                elements.audioAMapping.textContent = `基音: ${baseFreq.toFixed(0)}Hz`;
+            }
+            if (elements.audioBMapping) {
+                const vibrato = Math.abs(b) / 20;
+                elements.audioBMapping.textContent = `颤音: ${(vibrato * 100).toFixed(0)}%`;
+            }
+            if (elements.audioCMapping) {
+                const filter = 1000 + ((c + 50) / 100) * 4000;
+                elements.audioCMapping.textContent = `滤波: ${filter.toFixed(0)}Hz`;
+            }
+            if (elements.audioDeltaMapping) {
+                const delta = b * b - 4 * a * c;
+                let harmony = '和谐';
+                if (delta < 0) harmony = '神秘';
+                else if (Math.abs(delta) < 0.001) harmony = '统一';
+                elements.audioDeltaMapping.textContent = `音色: ${harmony}`;
+            }
+        }
+    }
+
+    function mapCoefficientToFrequency(a) {
+        const aAbs = Math.abs(a);
+        const clampedA = Math.max(0.1, Math.min(10, aAbs));
+        const minFreq = 80;
+        const maxFreq = 880;
+        return minFreq + (Math.log(clampedA) / Math.log(10)) * (maxFreq - minFreq);
     }
 
     function navigateQuestion(direction) {
@@ -1029,10 +1439,34 @@ const MathLabApp = (function() {
         updateQuestionCounter();
         updateNavigationButtons();
         
-        if (data.question.optimal_view) {
-            renderGraphWithOptimalView(data.question);
-        } else {
-            renderGraph(data.question);
+        if (state.renderMode === '2d') {
+            if (data.question.optimal_view) {
+                renderGraphWithOptimalView(data.question);
+            } else {
+                renderGraph(data.question);
+            }
+        } else if (state.renderMode === '3d' && state.threeEngine) {
+            state.threeEngine.setCoefficients(
+                data.question.a,
+                data.question.b,
+                data.question.c
+            );
+            if (data.question.optimal_view) {
+                state.threeEngine.setView(
+                    data.question.optimal_view.x_min,
+                    data.question.optimal_view.x_max,
+                    data.question.optimal_view.y_min,
+                    data.question.optimal_view.y_max
+                );
+            }
+        }
+        
+        if (state.audioEngine) {
+            state.audioEngine.setCoefficients(
+                data.question.a,
+                data.question.b,
+                data.question.c
+            );
         }
         
         startTimer();
