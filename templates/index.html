@@ -43,6 +43,10 @@
             <div class="status-bar">
                 <span id="user-id-display">访客ID: 生成中...</span>
                 <span id="question-counter">题目: 1 / ∞</span>
+                <span id="voice-status" class="voice-status hidden">
+                    <span class="voice-indicator"></span>
+                    <span id="voice-text">正在听...</span>
+                </span>
             </div>
         </header>
 
@@ -69,11 +73,42 @@
 
                         <div class="answer-section">
                             <div class="input-group">
-                                <label for="user-answer">输入根的值</label>
+                                <label for="user-answer">
+                                    输入根的值
+                                    <span class="voice-hint">或点击麦克风语音输入</span>
+                                </label>
                                 <div class="answer-inputs">
-                                    <input type="number" id="answer-x1" placeholder="x₁" step="any">
+                                    <div class="input-voice-wrapper">
+                                        <input type="number" id="answer-x1" placeholder="x₁" step="any">
+                                        <button id="voice-btn-x1" class="voice-input-btn" title="语音输入x₁">
+                                            <span class="mic-icon">🎤</span>
+                                        </button>
+                                    </div>
                                     <span class="separator">,</span>
-                                    <input type="number" id="answer-x2" placeholder="x₂" step="any">
+                                    <div class="input-voice-wrapper">
+                                        <input type="number" id="answer-x2" placeholder="x₂" step="any">
+                                        <button id="voice-btn-x2" class="voice-input-btn" title="语音输入x₂">
+                                            <span class="mic-icon">🎤</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="voice-command-section">
+                                <div class="voice-command-label">
+                                    <span>🎙️ 语音助手</span>
+                                    <span class="voice-status-text" id="voice-command-status">就绪</span>
+                                </div>
+                                <div class="voice-command-input">
+                                    <button id="voice-command-btn" class="voice-command-btn">
+                                        <span class="big-mic">🎙️</span>
+                                        <span class="voice-command-text">按住说话</span>
+                                    </button>
+                                    <div class="voice-command-hints">
+                                        <span class="hint-tag">试试: "x1等于3"</span>
+                                        <span class="hint-tag">试试: "为什么开口向上"</span>
+                                        <span class="hint-tag">试试: "提交答案"</span>
+                                    </div>
                                 </div>
                             </div>
                             
@@ -102,6 +137,25 @@
                             <div class="info-item">
                                 <span class="info-label">系数:</span>
                                 <span id="coefficients" class="info-value">a=?, b=?, c=?</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="ai-conversation-card" class="ai-conversation-card hidden">
+                        <div class="card-header ai-header">
+                            <span class="ai-assistant-badge">🤖 AI助教</span>
+                            <button id="close-ai-btn" class="close-btn">✕</button>
+                        </div>
+                        <div class="ai-conversation-body" id="ai-conversation-body">
+                            <div class="ai-message ai-message-assistant">
+                                <div class="ai-avatar">🤖</div>
+                                <div class="ai-message-content">
+                                    <p>你好！我是你的数学AI助教。有什么问题吗？</p>
+                                    <p class="ai-hint">你可以问我：<br>
+                                    • "这个方程的图像为什么开口向上？"<br>
+                                    • "判别式Δ=0意味着什么？"<br>
+                                    • "一元二次方程有几种解法？"</p>
+                                </div>
                             </div>
                         </div>
                     </div>

@@ -15,7 +15,12 @@ const MathLabApp = (function() {
         yMax: 10,
         showStats: false,
         userAnswers: [],
-        mathJaxReady: false
+        mathJaxReady: false,
+        voiceRecognition: null,
+        isListening: false,
+        currentListeningField: null,
+        recognitionSupported: false,
+        synthesisSupported: false
     };
 
     const elements = {
@@ -48,7 +53,555 @@ const MathLabApp = (function() {
         historyList: document.getElementById('history-list'),
         zoomInBtn: document.getElementById('zoom-in-btn'),
         zoomOutBtn: document.getElementById('zoom-out-btn'),
-        resetViewBtn: document.getElementById('reset-view-btn')
+        resetViewBtn: document.getElementById('reset-view-btn'),
+        voiceStatus: document.getElementById('voice-status'),
+        voiceText: document.getElementById('voice-text'),
+        voiceBtnX1: document.getElementById('voice-btn-x1'),
+        voiceBtnX2: document.getElementById('voice-btn-x2'),
+        voiceCommandBtn: document.getElementById('voice-command-btn'),
+        voiceCommandStatus: document.getElementById('voice-command-status'),
+        aiConversationCard: document.getElementById('ai-conversation-card'),
+        aiConversationBody: document.getElementById('ai-conversation-body'),
+        closeAiBtn: document.getElementById('close-ai-btn')
+    };
+
+    const VoiceParser = {
+        chineseNumbers: {
+            '零': 0, '〇': 0, '0': 0,
+            '一': 1, '壹': 1, '1': 1,
+            '二': 2, '两': 2, '贰': 2, '2': 2,
+            '三': 3, '叁': 3, '3': 3,
+            '四': 4, '肆': 4, '4': 4,
+            '五': 5, '伍': 5, '5': 5,
+            '六': 6, '陆': 6, '6': 6,
+            '七': 7, '柒': 7, '7': 7,
+            '八': 8, '捌': 8, '8': 8,
+            '九': 9, '玖': 9, '9': 9,
+            '十': 10, '拾': 10,
+            '百': 100, '佰': 100,
+            '千': 1000, '仟': 1000,
+            '万': 10000, '萬': 10000
+        },
+
+        parseChineseNumber(text) {
+            if (!text) return null;
+            
+            const arabicMatch = text.match(/-?\d+(\.\d+)?/);
+            if (arabicMatch) {
+                return parseFloat(arabicMatch[0]);
+            }
+            
+            let result = 0;
+            let temp = 0;
+            let isNegative = false;
+            
+            if (text.includes('负') || text.includes('-')) {
+                isNegative = true;
+                text = text.replace(/负/g, '').replace(/-/g, '');
+            }
+            
+            const chars = text.split('');
+            for (let char of chars) {
+                const num = this.chineseNumbers[char];
+                if (num !== undefined) {
+                    if (num >= 10) {
+                        if (temp === 0) temp = 1;
+                        result += temp * num;
+                        temp = 0;
+                    } else {
+                        temp = num;
+                    }
+                }
+            }
+            result += temp;
+            
+            if (text.includes('点') || text.includes('.')) {
+                const parts = text.split(/[点.]/);
+                if (parts.length > 1) {
+                    let decimal = 0;
+                    let decimalChars = parts[1].split('');
+                    for (let i = 0; i < decimalChars.length; i++) {
+                        const num = this.chineseNumbers[decimalChars[i]];
+                        if (num !== undefined) {
+                            decimal += num * Math.pow(10, -(i + 1));
+                        }
+                    }
+                    result += decimal;
+                }
+            }
+            
+            return isNegative ? -result : result;
+        },
+
+        parseRootAssignment(text) {
+            const patterns = [
+                /(x\s*[₁12])\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
+                /([xX][₁₁2])\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
+                /(第一个根|第一根|x1|X1)\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
+                /(第二个根|第二根|x2|X2)\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
+            ];
+            
+            let results = { x1: null, x2: null };
+            
+            for (let pattern of patterns) {
+                let match;
+                while ((match = pattern.exec(text)) !== null) {
+                    let key = match[1].toLowerCase();
+                    let valueText = match[2];
+                    let value = this.parseChineseNumber(valueText);
+                    
+                    if (key.includes('1') || key.includes('₁') || key.includes('第一') || key.includes('第一个')) {
+                        results.x1 = value;
+                    } else if (key.includes('2') || key.includes('₂') || key.includes('第二') || key.includes('第二个')) {
+                        results.x2 = value;
+                    }
+                }
+            }
+            
+            if (results.x1 === null && results.x2 === null) {
+                const numbers = [];
+                const numPattern = /-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+/g;
+                let match;
+                while ((match = numPattern.exec(text)) !== null) {
+                    const num = this.parseChineseNumber(match[0]);
+                    if (num !== null) {
+                        numbers.push(num);
+                    }
+                }
+                
+                if (numbers.length >= 1) results.x1 = numbers[0];
+                if (numbers.length >= 2) results.x2 = numbers[1];
+            }
+            
+            return results;
+        },
+
+        parseCommand(text) {
+            const lowerText = text.toLowerCase().trim();
+            
+            if (/提交|确认答案|交卷|提交答案/.test(lowerText)) {
+                return { type: 'submit' };
+            }
+            
+            if (/显示答案|看答案|答案是什么|正确答案/.test(lowerText)) {
+                return { type: 'reveal' };
+            }
+            
+            if (/下一题|下一个|下道题|next/.test(lowerText)) {
+                return { type: 'next' };
+            }
+            
+            if (/上一题|上一个|上道题|previous/.test(lowerText)) {
+                return { type: 'prev' };
+            }
+            
+            if (/统计|成绩|记录|数据|statistics|stats/.test(lowerText)) {
+                return { type: 'stats' };
+            }
+            
+            if (/放大|zoom in|变大/.test(lowerText)) {
+                return { type: 'zoom_in' };
+            }
+            
+            if (/缩小|zoom out|变小/.test(lowerText)) {
+                return { type: 'zoom_out' };
+            }
+            
+            if (/重置|reset|恢复/.test(lowerText)) {
+                return { type: 'reset_view' };
+            }
+            
+            if (/x[₁12]|根等于|x1|x2/.test(lowerText) || 
+                /[负零一二两三四五六七八九十百千万点]+/.test(text) ||
+                /\d+/.test(text)) {
+                const roots = this.parseRootAssignment(text);
+                if (roots.x1 !== null || roots.x2 !== null) {
+                    return { type: 'set_roots', x1: roots.x1, x2: roots.x2 };
+                }
+            }
+            
+            if (/为什么|怎么|什么是|解释|讲解|说明|什么/.test(text)) {
+                return { type: 'question', text: text };
+            }
+            
+            return { type: 'unknown', text: text };
+        }
+    };
+
+    const AIAssistant = {
+        knowledgeBase: {
+            '开口向上': '当一元二次方程的二次项系数 a > 0 时，抛物线开口向上。你可以想象一个笑脸形状 😊。',
+            '开口向下': '当一元二次方程的二次项系数 a < 0 时，抛物线开口向下。你可以想象一个哭脸形状 😢。',
+            '判别式': '判别式 Δ = b² - 4ac 决定了方程根的情况：\n• Δ > 0：两个不同的实根\n• Δ = 0：一个重根\n• Δ < 0：两个共轭复根',
+            'Δ=0': '当判别式 Δ = 0 时，方程有且只有一个实根（重根）。这时抛物线与x轴相切于一点。',
+            'Δ大于0': '当判别式 Δ > 0 时，方程有两个不同的实根。这时抛物线与x轴交于两个不同的点。',
+            'Δ小于0': '当判别式 Δ < 0 时，方程没有实根，只有两个共轭复根。这时抛物线与x轴没有交点。',
+            '一元二次方程': '一元二次方程的一般形式是 ax² + bx + c = 0 (a ≠ 0)。\n解法有：\n1. 公式法：x = (-b ± √Δ) / 2a\n2. 因式分解法\n3. 配方法',
+            '求根公式': '一元二次方程的求根公式是：\n\nx₁,₂ = (-b ± √(b² - 4ac)) / 2a\n\n其中 Δ = b² - 4ac 称为判别式。',
+            '顶点': '抛物线的顶点坐标是 (-b/(2a), f(-b/(2a)))。\n当 a > 0 时，顶点是最低点；\n当 a < 0 时，顶点是最高点。',
+            '对称轴': '抛物线的对称轴是直线 x = -b/(2a)。\n这条直线垂直于x轴，并经过顶点。',
+            '韦达定理': '韦达定理描述了根与系数的关系：\n• x₁ + x₂ = -b/a\n• x₁ × x₂ = c/a\n\n利用韦达定理可以在不解方程的情况下计算根的和与积。',
+            '因式分解': '因式分解法解一元二次方程：\n1. 将方程化为标准形式\n2. 将二次三项式分解为两个一次式的乘积\n3. 令每个一次式等于0，解出根\n\n例如：x² - 5x + 6 = 0 可分解为 (x-2)(x-3) = 0，根为 x=2 和 x=3。',
+            '配方法': '配方法解一元二次方程步骤：\n1. 将常数项移到等号右边\n2. 两边同时除以二次项系数a\n3. 两边同时加上一次项系数一半的平方\n4. 左边配成完全平方，右边合并\n5. 开平方求解',
+            '图像为什么开口向上': '这取决于二次项系数 a 的符号：\n• 当 a > 0 时，x² 的系数为正，随着 |x| 增大，函数值趋向正无穷，所以开口向上。\n• 当 a < 0 时，x² 的系数为负，随着 |x| 增大，函数值趋向负无穷，所以开口向下。\n\n你可以把 a 看作是"开口方向控制器"！'
+        },
+
+        answerQuestion(question, currentQuestion) {
+            const q = question.toLowerCase();
+            
+            for (let [key, answer] of Object.entries(this.knowledgeBase)) {
+                if (q.includes(key.toLowerCase())) {
+                    return answer;
+                }
+            }
+            
+            if (currentQuestion) {
+                if (q.includes('a') || q.includes('二次项系数')) {
+                    return `当前方程的二次项系数 a = ${currentQuestion.a}。${currentQuestion.a > 0 ? '因为 a > 0，所以抛物线开口向上。' : '因为 a < 0，所以抛物线开口向下。'}`;
+                }
+                if (q.includes('b') || q.includes('一次项系数')) {
+                    return `当前方程的一次项系数 b = ${currentQuestion.b}。`;
+                }
+                if (q.includes('c') || q.includes('常数项')) {
+                    return `当前方程的常数项 c = ${currentQuestion.c}。`;
+                }
+                if (q.includes('判别式') || q.includes('delta') || q.includes('Δ')) {
+                    const delta = currentQuestion.discriminant;
+                    let explanation = `当前方程的判别式 Δ = b² - 4ac = ${currentQuestion.b}² - 4×${currentQuestion.a}×${currentQuestion.c} = ${delta}。\n\n`;
+                    if (delta > 0) {
+                        explanation += 'Δ > 0，方程有两个不同的实根。';
+                    } else if (delta === 0) {
+                        explanation += 'Δ = 0，方程有一个重根。';
+                    } else {
+                        explanation += 'Δ < 0，方程有两个共轭复根。';
+                    }
+                    return explanation;
+                }
+                if (q.includes('真实根') || q.includes('正确答案') || q.includes('根是多少') || q.includes('解')) {
+                    if (currentQuestion.solution_type === 'real_equal') {
+                        return `当前方程的根是 x = ${currentQuestion.x1}（重根）。`;
+                    } else if (currentQuestion.solution_type === 'real_distinct') {
+                        return `当前方程的两个根是 x₁ = ${currentQuestion.x1}，x₂ = ${currentQuestion.x2}。`;
+                    } else {
+                        return '当前方程没有实根，只有复数根。';
+                    }
+                }
+            }
+            
+            return '这是一个很好的问题！我是一个AI数学助教，可以回答关于一元二次方程的问题。你可以问我：\n\n• "判别式是什么？"\n• "为什么图像开口向上？"\n• "韦达定理是什么？"\n• "配方法怎么用？"';
+        }
+    };
+
+    const VoiceModule = {
+        init() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            const SpeechGrammarList = window.SpeechGrammarList || window.webkitSpeechGrammarList;
+            
+            if (SpeechRecognition) {
+                state.recognitionSupported = true;
+                state.voiceRecognition = new SpeechRecognition();
+                
+                if (SpeechGrammarList) {
+                    const grammar = '#JSGF V1.0; grammar commands; public <command> = (提交 | 显示答案 | 下一题 | 上一题 | x1 | x2 | 放大 | 缩小 | 重置 | 为什么 | 什么是 | 解释);'
+                    const speechRecognitionList = new SpeechGrammarList();
+                    speechRecognitionList.addFromString(grammar, 1);
+                    state.voiceRecognition.grammars = speechRecognitionList;
+                }
+                
+                state.voiceRecognition.continuous = false;
+                state.voiceRecognition.interimResults = true;
+                state.voiceRecognition.lang = 'zh-CN';
+                
+                state.voiceRecognition.onstart = () => {
+                    state.isListening = true;
+                    this.updateUIListening(true);
+                };
+                
+                state.voiceRecognition.onend = () => {
+                    state.isListening = false;
+                    this.updateUIListening(false);
+                };
+                
+                state.voiceRecognition.onresult = (event) => {
+                    const result = event.results[event.results.length - 1];
+                    const transcript = result[0].transcript;
+                    const isFinal = result.isFinal;
+                    
+                    if (state.currentListeningField) {
+                        this.handleFieldVoiceInput(transcript, isFinal);
+                    } else {
+                        this.handleCommandVoiceInput(transcript, isFinal);
+                    }
+                };
+                
+                state.voiceRecognition.onerror = (event) => {
+                    console.error('语音识别错误:', event.error);
+                    state.isListening = false;
+                    this.updateUIListening(false);
+                    
+                    if (event.error === 'not-allowed') {
+                        this.speak('麦克风权限被拒绝，请允许访问麦克风');
+                    }
+                };
+            }
+            
+            state.synthesisSupported = 'speechSynthesis' in window;
+            
+            this.setupEventListeners();
+        },
+
+        setupEventListeners() {
+            if (elements.voiceBtnX1) {
+                elements.voiceBtnX1.addEventListener('click', () => {
+                    this.startListening('x1');
+                });
+            }
+            
+            if (elements.voiceBtnX2) {
+                elements.voiceBtnX2.addEventListener('click', () => {
+                    this.startListening('x2');
+                });
+            }
+            
+            if (elements.voiceCommandBtn) {
+                let isHolding = false;
+                
+                elements.voiceCommandBtn.addEventListener('mousedown', () => {
+                    isHolding = true;
+                    this.startListening('command');
+                });
+                
+                elements.voiceCommandBtn.addEventListener('touchstart', (e) => {
+                    e.preventDefault();
+                    isHolding = true;
+                    this.startListening('command');
+                });
+                
+                const stopListeningOnRelease = () => {
+                    if (isHolding && state.isListening) {
+                        setTimeout(() => {
+                            if (state.voiceRecognition) {
+                                state.voiceRecognition.stop();
+                            }
+                        }, 500);
+                        isHolding = false;
+                    }
+                };
+                
+                elements.voiceCommandBtn.addEventListener('mouseup', stopListeningOnRelease);
+                elements.voiceCommandBtn.addEventListener('mouseleave', stopListeningOnRelease);
+                elements.voiceCommandBtn.addEventListener('touchend', stopListeningOnRelease);
+            }
+        },
+
+        startListening(field) {
+            if (!state.recognitionSupported) {
+                alert('您的浏览器不支持语音识别功能，请使用Chrome浏览器');
+                return;
+            }
+            
+            if (state.isListening) {
+                state.voiceRecognition.stop();
+                return;
+            }
+            
+            state.currentListeningField = field;
+            
+            try {
+                state.voiceRecognition.start();
+            } catch (e) {
+                console.error('语音识别启动失败:', e);
+            }
+        },
+
+        handleFieldVoiceInput(transcript, isFinal) {
+            if (elements.voiceText) {
+                elements.voiceText.textContent = transcript;
+            }
+            
+            if (isFinal) {
+                const value = VoiceParser.parseChineseNumber(transcript);
+                if (value !== null) {
+                    if (state.currentListeningField === 'x1' && elements.answerX1) {
+                        elements.answerX1.value = value;
+                        elements.answerX1.dispatchEvent(new Event('input'));
+                        this.speak(`x1已设置为 ${value}`);
+                    } else if (state.currentListeningField === 'x2' && elements.answerX2) {
+                        elements.answerX2.value = value;
+                        elements.answerX2.dispatchEvent(new Event('input'));
+                        this.speak(`x2已设置为 ${value}`);
+                    }
+                }
+            }
+        },
+
+        handleCommandVoiceInput(transcript, isFinal) {
+            if (elements.voiceText) {
+                elements.voiceText.textContent = transcript;
+            }
+            
+            if (isFinal) {
+                const command = VoiceParser.parseCommand(transcript);
+                console.log('语音命令解析:', command);
+                
+                switch (command.type) {
+                    case 'submit':
+                        this.speak('正在提交答案');
+                        if (elements.submitBtn) elements.submitBtn.click();
+                        break;
+                        
+                    case 'reveal':
+                        this.speak('正在显示答案');
+                        if (elements.revealBtn) elements.revealBtn.click();
+                        break;
+                        
+                    case 'next':
+                        this.speak('下一题');
+                        if (elements.nextBtn) elements.nextBtn.click();
+                        break;
+                        
+                    case 'prev':
+                        this.speak('上一题');
+                        if (elements.prevBtn) elements.prevBtn.click();
+                        break;
+                        
+                    case 'stats':
+                        this.speak('查看统计数据');
+                        if (elements.statsBtn) elements.statsBtn.click();
+                        break;
+                        
+                    case 'zoom_in':
+                        this.speak('放大视图');
+                        if (elements.zoomInBtn) elements.zoomInBtn.click();
+                        break;
+                        
+                    case 'zoom_out':
+                        this.speak('缩小视图');
+                        if (elements.zoomOutBtn) elements.zoomOutBtn.click();
+                        break;
+                        
+                    case 'reset_view':
+                        this.speak('重置视图');
+                        if (elements.resetViewBtn) elements.resetViewBtn.click();
+                        break;
+                        
+                    case 'set_roots':
+                        if (command.x1 !== null && elements.answerX1) {
+                            elements.answerX1.value = command.x1;
+                            elements.answerX1.dispatchEvent(new Event('input'));
+                            this.speak(`x1设置为 ${command.x1}`);
+                        }
+                        if (command.x2 !== null && elements.answerX2) {
+                            elements.answerX2.value = command.x2;
+                            elements.answerX2.dispatchEvent(new Event('input'));
+                            if (command.x1 === null) {
+                                this.speak(`x2设置为 ${command.x2}`);
+                            }
+                        }
+                        break;
+                        
+                    case 'question':
+                        this.handleAIQuestion(command.text);
+                        break;
+                        
+                    default:
+                        this.speak(`我没听清楚，你说的是${transcript}吗？`);
+                }
+            }
+        },
+
+        handleAIQuestion(question) {
+            const answer = AIAssistant.answerQuestion(question, state.currentQuestion);
+            this.speak(answer);
+            this.showAIConversation(question, answer);
+        },
+
+        showAIConversation(question, answer) {
+            if (!elements.aiConversationCard || !elements.aiConversationBody) return;
+            
+            elements.aiConversationCard.classList.remove('hidden');
+            
+            const userMessage = document.createElement('div');
+            userMessage.className = 'ai-message ai-message-user animate-in';
+            userMessage.innerHTML = `
+                <div class="ai-avatar">👤</div>
+                <div class="ai-message-content">
+                    <p>${question}</p>
+                </div>
+            `;
+            
+            const assistantMessage = document.createElement('div');
+            assistantMessage.className = 'ai-message ai-message-assistant animate-in';
+            assistantMessage.innerHTML = `
+                <div class="ai-avatar">🤖</div>
+                <div class="ai-message-content">
+                    <p>${answer.replace(/\n/g, '<br>')}</p>
+                </div>
+            `;
+            
+            elements.aiConversationBody.appendChild(userMessage);
+            elements.aiConversationBody.appendChild(assistantMessage);
+            elements.aiConversationBody.scrollTop = elements.aiConversationBody.scrollHeight;
+        },
+
+        updateUIListening(isListening) {
+            if (elements.voiceStatus) {
+                if (isListening) {
+                    elements.voiceStatus.classList.remove('hidden');
+                } else {
+                    elements.voiceStatus.classList.add('hidden');
+                }
+            }
+            
+            [elements.voiceBtnX1, elements.voiceBtnX2].forEach((btn, idx) => {
+                if (btn) {
+                    if (isListening && state.currentListeningField === (idx === 0 ? 'x1' : 'x2')) {
+                        btn.classList.add('active');
+                    } else {
+                        btn.classList.remove('active');
+                    }
+                }
+            });
+            
+            if (elements.voiceCommandBtn) {
+                if (isListening && state.currentListeningField === 'command') {
+                    elements.voiceCommandBtn.classList.add('listening');
+                } else {
+                    elements.voiceCommandBtn.classList.remove('listening');
+                }
+            }
+            
+            if (elements.voiceCommandStatus) {
+                if (isListening) {
+                    elements.voiceCommandStatus.textContent = '正在听...';
+                    elements.voiceCommandStatus.classList.add('listening');
+                } else {
+                    elements.voiceCommandStatus.textContent = '就绪';
+                    elements.voiceCommandStatus.classList.remove('listening');
+                }
+            }
+        },
+
+        speak(text) {
+            if (!state.synthesisSupported) return;
+            
+            window.speechSynthesis.cancel();
+            
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'zh-CN';
+            utterance.rate = 1.0;
+            utterance.pitch = 1.0;
+            
+            const voices = window.speechSynthesis.getVoices();
+            const chineseVoice = voices.find(voice => 
+                voice.lang.includes('zh') || voice.lang.includes('CN')
+            );
+            if (chineseVoice) {
+                utterance.voice = chineseVoice;
+            }
+            
+            window.speechSynthesis.speak(utterance);
+        }
     };
 
     function waitForMathJax() {
@@ -102,6 +655,16 @@ const MathLabApp = (function() {
                 loadQuestion(state.questionIndex);
             });
         });
+        
+        VoiceModule.init();
+        
+        if (elements.closeAiBtn) {
+            elements.closeAiBtn.addEventListener('click', () => {
+                if (elements.aiConversationCard) {
+                    elements.aiConversationCard.classList.add('hidden');
+                }
+            });
+        }
     }
 
     function loadStateFromStorage() {
@@ -227,7 +790,7 @@ const MathLabApp = (function() {
                 state.currentQuestion = data.question;
                 state.startTime = data.start_time;
                 
-                console.log('Loaded question:', {
+                console.log('加载题目:', {
                     equation_latex: data.question.equation_latex,
                     real_roots: data.question.real_roots,
                     a: data.question.a,
@@ -304,13 +867,19 @@ const MathLabApp = (function() {
             headerClass = 'correct';
             icon = '✓';
             title = '答案正确';
+            VoiceModule.speak('答案正确！太棒了！');
         } else if (data.partial_correct) {
             headerClass = 'partial';
             icon = '◐';
             title = '部分正确';
+            VoiceModule.speak('部分正确，继续加油！');
+        } else {
+            VoiceModule.speak('答案错误，再试试看吧！');
         }
 
-        elements.resultHeader.className = 'result-header ' + headerClass;
+        if (elements.resultHeader) {
+            elements.resultHeader.className = 'result-header ' + headerClass;
+        }
         if (elements.resultIcon) elements.resultIcon.textContent = icon;
         if (elements.resultTitle) elements.resultTitle.textContent = title;
 
@@ -471,10 +1040,7 @@ const MathLabApp = (function() {
                         },
                         ticks: {
                             color: '#94a3b8',
-                            stepSize: 2,
-                            callback: function(value) {
-                                return value;
-                            }
+                            stepSize: 2
                         }
                     },
                     y: {
@@ -488,10 +1054,7 @@ const MathLabApp = (function() {
                             zeroLineWidth: 2
                         },
                         ticks: {
-                            color: '#94a3b8',
-                            callback: function(value) {
-                                return value;
-                            }
+                            color: '#94a3b8'
                         }
                     }
                 }
@@ -537,7 +1100,7 @@ const MathLabApp = (function() {
                 pointStyle: 'triangle',
                 order: 2,
                 animation: {
-                    duration: 300
+                    duration: 200
                 }
             };
 
@@ -642,6 +1205,7 @@ const MathLabApp = (function() {
         state.chart.options.scales.y.max = centerY + yRange / 2;
         
         state.chart.update('active');
+        VoiceModule.speak(delta > 0 ? '放大视图' : '缩小视图');
     }
 
     function resetView() {
@@ -678,6 +1242,7 @@ const MathLabApp = (function() {
         state.chart.options.scales.y.max = state.yMax;
         
         state.chart.update('active');
+        VoiceModule.speak('视图已重置');
     }
 
     async function submitAnswer() {
@@ -732,14 +1297,14 @@ const MathLabApp = (function() {
         
         if (elements.answerX1 && realRoots.length > 0) {
             elements.answerX1.value = realRoots[0];
+            elements.answerX1.dispatchEvent(new Event('input'));
         }
         if (elements.answerX2 && realRoots.length > 1) {
             elements.answerX2.value = realRoots[1];
+            elements.answerX2.dispatchEvent(new Event('input'));
         } else if (elements.answerX2) {
             elements.answerX2.value = '';
         }
-
-        updateUserMarkersRealTime();
 
         const fakeResult = {
             is_correct: true,
@@ -857,7 +1422,8 @@ const MathLabApp = (function() {
 
     return {
         init: init,
-        renderMath: renderMathWithMathJax
+        renderMath: renderMathWithMathJax,
+        speak: (text) => VoiceModule.speak(text)
     };
 
 })();
