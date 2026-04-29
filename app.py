@@ -4,38 +4,48 @@ import hashlib
 import random
 import math
 import time
+import uuid
 from datetime import datetime
 
 app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///quiz_system.db'
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///math_lab.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 
 class User(db.Model):
     id = db.Column(db.String(64), primary_key=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
     total_attempts = db.Column(db.Integer, default=0)
     correct_attempts = db.Column(db.Integer, default=0)
     total_time_spent = db.Column(db.Integer, default=0)
+    current_question_index = db.Column(db.Integer, default=0)
 
 class QuizHistory(db.Model):
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
     user_id = db.Column(db.String(64), db.ForeignKey('user.id'), nullable=False)
+    question_index = db.Column(db.Integer, default=0)
     question_type = db.Column(db.String(50), nullable=False)
-    question_text = db.Column(db.String(500), nullable=False)
-    user_answer = db.Column(db.String(100), nullable=True)
-    correct_answer = db.Column(db.String(100), nullable=False)
+    a = db.Column(db.Integer, nullable=False)
+    b = db.Column(db.Integer, nullable=False)
+    c = db.Column(db.Integer, nullable=False)
+    x1 = db.Column(db.Float, nullable=False)
+    x2 = db.Column(db.Float, nullable=False)
+    user_answer_x1 = db.Column(db.Float, nullable=True)
+    user_answer_x2 = db.Column(db.Float, nullable=True)
     is_correct = db.Column(db.Boolean, default=False)
+    partial_correct = db.Column(db.Boolean, default=False)
     time_spent = db.Column(db.Integer, nullable=True)
     timestamp = db.Column(db.DateTime, default=datetime.utcnow)
 
-def get_deterministic_seed(user_id):
-    hash_value = hashlib.sha256(user_id.encode()).hexdigest()
+def get_deterministic_seed(user_id, question_index=0):
+    combined = f"{user_id}_{question_index}"
+    hash_value = hashlib.sha256(combined.encode()).hexdigest()
     return int(hash_value[:16], 16)
 
 def generate_quadratic_equation(seed):
     rng = random.Random(seed)
     
-    a = rng.randint(1, 10)
+    a = rng.randint(1, 5)
     x1 = rng.randint(-10, 10)
     x2 = rng.randint(-10, 10)
     
@@ -49,32 +59,84 @@ def generate_quadratic_equation(seed):
         solution1 = (-b + sqrt_discriminant) / (2*a)
         solution2 = (-b - sqrt_discriminant) / (2*a)
         solution_type = "real_distinct"
-        solution_text = f"两个不同的实根: x₁ ≈ {solution1:.2f}, x₂ ≈ {solution2:.2f}"
+        solution_text = f"两个不同的实根: x₁ = {x1}, x₂ = {x2}"
     elif discriminant == 0:
         solution = -b / (2*a)
         solution_type = "real_equal"
-        solution_text = f"一个实根(重根): x ≈ {solution:.2f}"
+        solution_text = f"一个实根(重根): x = {x1}"
     else:
         real_part = -b / (2*a)
         imaginary_part = sqrt_discriminant / (2*a)
         solution_type = "complex"
-        solution_text = f"两个共轭复根: x ≈ {real_part:.2f} ± {imaginary_part:.2f}i"
+        solution_text = f"两个共轭复根: x = {real_part:.2f} ± {imaginary_part:.2f}i"
     
-    equation = f"{a}x²"
-    if b > 0:
-        equation += f" + {b}x"
-    elif b < 0:
-        equation += f" - {abs(b)}x"
-    if c > 0:
-        equation += f" + {c}"
-    elif c < 0:
-        equation += f" - {abs(c)}"
-    equation += " = 0"
+    equation_terms = []
+    if a == 1:
+        equation_terms.append("x^2")
+    elif a == -1:
+        equation_terms.append("-x^2")
+    else:
+        equation_terms.append(f"{a}x^2")
+    
+    if b != 0:
+        if b == 1:
+            equation_terms.append("+ x")
+        elif b == -1:
+            equation_terms.append("- x")
+        elif b > 0:
+            equation_terms.append(f"+ {b}x")
+        else:
+            equation_terms.append(f"- {abs(b)}x")
+    
+    if c != 0:
+        if c > 0:
+            equation_terms.append(f"+ {c}")
+        else:
+            equation_terms.append(f"- {abs(c)}")
+    
+    equation_plain = " ".join(equation_terms) + " = 0"
+    
+    latex_terms = []
+    if a == 1:
+        latex_terms.append("x^2")
+    elif a == -1:
+        latex_terms.append("-x^2")
+    else:
+        latex_terms.append(f"{a}x^2")
+    
+    if b != 0:
+        if b == 1:
+            latex_terms.append("+ x")
+        elif b == -1:
+            latex_terms.append("- x")
+        elif b > 0:
+            latex_terms.append(f"+ {b}x")
+        else:
+            latex_terms.append(f"- {abs(b)}x")
+    
+    if c != 0:
+        if c > 0:
+            latex_terms.append(f"+ {c}")
+        else:
+            latex_terms.append(f"- {abs(c)}")
+    
+    latex_equation = " ".join(latex_terms) + " = 0"
+    
+    x_range = max(abs(x1), abs(x2), 5) + 3
+    y_values = []
+    x_points = []
+    step = x_range * 2 / 100
+    
+    for i in range(-50, 51):
+        x = i * step
+        y = a * x**2 + b * x + c
+        x_points.append(x)
+        y_values.append(y)
     
     return {
         "type": "quadratic_equation",
-        "question": f"求解以下一元二次方程:\n{equation}",
-        "equation": equation,
+        "equation_plain": equation_plain,
+        "equation_latex": latex_equation,
         "a": a,
         "b": b,
         "c": c,
@@ -82,70 +144,146 @@ def generate_quadratic_equation(seed):
         "solution_type": solution_type,
         "solution_text": solution_text,
         "x1": x1,
-        "x2": x2
+        "x2": x2,
+        "x1_float": float(x1),
+        "x2_float": float(x2),
+        "graph_data": {
+            "x_min": -x_range,
+            "x_max": x_range,
+            "x_points": x_points,
+            "y_values": y_values
+        }
     }
 
-def generate_question(user_id, question_type="quadratic"):
-    seed = get_deterministic_seed(user_id)
+def generate_question(user_id, question_index=0, question_type="quadratic"):
+    seed = get_deterministic_seed(user_id, question_index)
     
     if question_type == "quadratic":
         return generate_quadratic_equation(seed)
     else:
         return generate_quadratic_equation(seed)
 
-def check_answer(correct_data, user_answer):
-    try:
-        if correct_data["solution_type"] == "complex":
-            return False, "这是一个复数根问题，系统暂不支持用户输入复数答案"
-        
-        user_answers = [float(x.strip()) for x in user_answer.replace(",", " ").split()]
-        
-        if correct_data["solution_type"] == "real_equal":
-            correct_solution = correct_data["x1"]
-            tolerance = 0.01
-            for ua in user_answers:
-                if abs(ua - correct_solution) <= tolerance:
-                    return True, "答案正确！"
-            return False, f"答案错误。正确答案是: {correct_solution:.2f}"
-        
-        else:
-            x1, x2 = correct_data["x1"], correct_data["x2"]
-            tolerance = 0.01
-            
-            correct_count = 0
-            for ua in user_answers:
-                if abs(ua - x1) <= tolerance or abs(ua - x2) <= tolerance:
-                    correct_count += 1
-            
-            if correct_count >= 2:
-                return True, "答案正确！"
-            elif correct_count == 1:
-                return False, f"部分正确。你只找到了一个根。正确答案是: x₁={x1}, x₂={x2}"
-            else:
-                return False, f"答案错误。正确答案是: x₁={x1}, x₂={x2}"
-                
-    except ValueError:
-        return False, "答案格式错误，请输入数字，多个答案用空格或逗号分隔"
+def check_answer(correct_data, user_answer_x1, user_answer_x2):
+    tolerance = 0.1
+    
+    x1 = correct_data["x1"]
+    x2 = correct_data["x2"]
+    solution_type = correct_data["solution_type"]
+    
+    if solution_type == "complex":
+        return {
+            "is_correct": False,
+            "partial_correct": False,
+            "message": "这是一个复数根问题，系统暂不支持用户输入复数答案",
+            "error_x1": None,
+            "error_x2": None
+        }
+    
+    user_answers = []
+    if user_answer_x1 is not None:
+        user_answers.append(float(user_answer_x1))
+    if user_answer_x2 is not None and user_answer_x2 != user_answer_x1:
+        user_answers.append(float(user_answer_x2))
+    
+    if not user_answers:
+        return {
+            "is_correct": False,
+            "partial_correct": False,
+            "message": "请输入至少一个答案",
+            "error_x1": None,
+            "error_x2": None
+        }
+    
+    if solution_type == "real_equal":
+        for ua in user_answers:
+            if abs(ua - x1) <= tolerance:
+                return {
+                    "is_correct": True,
+                    "partial_correct": True,
+                    "message": "答案正确！",
+                    "error_x1": ua - x1,
+                    "error_x2": None
+                }
+        return {
+            "is_correct": False,
+            "partial_correct": False,
+            "message": f"答案错误。正确答案是: x = {x1}",
+            "error_x1": user_answers[0] - x1 if user_answers else None,
+            "error_x2": None
+        }
+    
+    correct_roots = {x1, x2}
+    matched_correct = set()
+    errors = []
+    
+    for ua in user_answers:
+        for cr in correct_roots:
+            if cr not in matched_correct and abs(ua - cr) <= tolerance:
+                matched_correct.add(cr)
+                errors.append(ua - cr)
+                break
+    
+    if len(matched_correct) == 2:
+        return {
+            "is_correct": True,
+            "partial_correct": True,
+            "message": "答案完全正确！",
+            "error_x1": errors[0] if len(errors) > 0 else None,
+            "error_x2": errors[1] if len(errors) > 1 else None
+        }
+    elif len(matched_correct) == 1:
+        return {
+            "is_correct": False,
+            "partial_correct": True,
+            "message": f"部分正确！你找到了一个根。正确答案是: x₁ = {x1}, x₂ = {x2}",
+            "error_x1": errors[0] if len(errors) > 0 else None,
+            "error_x2": None
+        }
+    else:
+        return {
+            "is_correct": False,
+            "partial_correct": False,
+            "message": f"答案错误。正确答案是: x₁ = {x1}, x₂ = {x2}",
+            "error_x1": user_answers[0] - x1 if user_answers else None,
+            "error_x2": user_answers[1] - x2 if len(user_answers) > 1 else None
+        }
 
 @app.route('/')
 def index():
     return render_template('index.html')
 
+@app.route('/api/generate_visitor_id', methods=['GET'])
+def generate_visitor_id():
+    visitor_id = str(uuid.uuid4())[:12]
+    return jsonify({
+        "success": True,
+        "visitor_id": visitor_id
+    })
+
 @app.route('/api/get_question', methods=['POST'])
 def get_question():
     data = request.get_json()
     user_id = data.get('user_id', '').strip()
+    question_index = data.get('question_index', 0)
     
     if not user_id:
-        return jsonify({"success": False, "message": "请输入用户ID"})
+        return jsonify({"success": False, "message": "用户ID不能为空"})
     
-    question = generate_question(user_id)
+    user = User.query.get(user_id)
+    if not user:
+        user = User(id=user_id, current_question_index=question_index)
+        db.session.add(user)
+        db.session.commit()
+    else:
+        user.current_question_index = question_index
+        db.session.commit()
+    
+    question = generate_question(user_id, question_index)
     
     return jsonify({
         "success": True,
-        "question": question["question"],
-        "equation": question["equation"],
-        "type": question["type"],
+        "question": question,
+        "question_index": question_index,
         "start_time": time.time()
     })
 
@@ -153,17 +291,32 @@ def get_question():
 def submit_answer():
     data = request.get_json()
     user_id = data.get('user_id', '').strip()
-    user_answer = data.get('answer', '').strip()
+    question_index = data.get('question_index', 0)
+    answer_x1 = data.get('answer_x1')
+    answer_x2 = data.get('answer_x2')
     start_time = data.get('start_time')
     
     if not user_id:
         return jsonify({"success": False, "message": "用户ID不能为空"})
     
-    if not user_answer:
-        return jsonify({"success": False, "message": "请输入答案"})
+    question = generate_question(user_id, question_index)
     
-    question = generate_question(user_id)
-    is_correct, message = check_answer(question, user_answer)
+    user_answer_x1 = None
+    user_answer_x2 = None
+    
+    if answer_x1 is not None and answer_x1 != '':
+        try:
+            user_answer_x1 = float(answer_x1)
+        except ValueError:
+            pass
+    
+    if answer_x2 is not None and answer_x2 != '':
+        try:
+            user_answer_x2 = float(answer_x2)
+        except ValueError:
+            pass
+    
+    result = check_answer(question, user_answer_x1, user_answer_x2)
     
     time_spent = None
     if start_time:
@@ -178,18 +331,24 @@ def submit_answer():
         db.session.add(user)
     
     user.total_attempts += 1
-    if is_correct:
+    if result["is_correct"]:
         user.correct_attempts += 1
     if time_spent:
         user.total_time_spent += time_spent
     
     history = QuizHistory(
         user_id=user_id,
+        question_index=question_index,
         question_type=question["type"],
-        question_text=question["question"],
-        user_answer=user_answer,
-        correct_answer=question["solution_text"],
-        is_correct=is_correct,
+        a=question["a"],
+        b=question["b"],
+        c=question["c"],
+        x1=question["x1"],
+        x2=question["x2"],
+        user_answer_x1=user_answer_x1,
+        user_answer_x2=user_answer_x2,
+        is_correct=result["is_correct"],
+        partial_correct=result["partial_correct"],
         time_spent=time_spent
     )
     db.session.add(history)
@@ -197,9 +356,14 @@ def submit_answer():
     
     return jsonify({
         "success": True,
-        "is_correct": is_correct,
-        "message": message,
+        "is_correct": result["is_correct"],
+        "partial_correct": result["partial_correct"],
+        "message": result["message"],
         "correct_answer": question["solution_text"],
+        "x1_correct": question["x1"],
+        "x2_correct": question["x2"],
+        "error_x1": result["error_x1"],
+        "error_x2": result["error_x2"],
         "time_spent": time_spent
     })
 
@@ -219,6 +383,7 @@ def user_stats():
             "correct_attempts": 0,
             "accuracy": 0,
             "avg_time_spent": 0,
+            "current_question_index": 0,
             "history": []
         })
     
@@ -229,10 +394,16 @@ def user_stats():
     history_list = []
     for h in history:
         history_list.append({
-            "question_text": h.question_text,
-            "user_answer": h.user_answer,
-            "correct_answer": h.correct_answer,
+            "question_index": h.question_index,
+            "a": h.a,
+            "b": h.b,
+            "c": h.c,
+            "x1_correct": h.x1,
+            "x2_correct": h.x2,
+            "user_answer_x1": h.user_answer_x1,
+            "user_answer_x2": h.user_answer_x2,
             "is_correct": h.is_correct,
+            "partial_correct": h.partial_correct,
             "time_spent": h.time_spent,
             "timestamp": h.timestamp.strftime("%Y-%m-%d %H:%M:%S")
         })
@@ -252,6 +423,7 @@ def user_stats():
         "correct_attempts": user.correct_attempts,
         "accuracy": accuracy,
         "avg_time_spent": avg_time,
+        "current_question_index": user.current_question_index or 0,
         "history": history_list
     })
 
@@ -259,4 +431,4 @@ with app.app_context():
     db.create_all()
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=False, host='0.0.0.0', port=5000)

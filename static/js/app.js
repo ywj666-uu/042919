@@ -1,279 +1,688 @@
-let currentUser = null;
-let startTime = null;
-let timerInterval = null;
+const MathLabApp = (function() {
+    'use strict';
 
-const userIdInput = document.getElementById('user-id');
-const startBtn = document.getElementById('start-btn');
-const questionSection = document.getElementById('question-section');
-const questionDisplay = document.getElementById('question-display');
-const userAnswerInput = document.getElementById('user-answer');
-const submitBtn = document.getElementById('submit-btn');
-const statsBtn = document.getElementById('stats-btn');
-const resultSection = document.getElementById('result-section');
-const resultCard = document.getElementById('result-card');
-const resultHeader = document.getElementById('result-header');
-const resultBody = document.getElementById('result-body');
-const statsSection = document.getElementById('stats-section');
-const statsBody = document.getElementById('stats-body');
-const historySection = document.getElementById('history-section');
-const historyBody = document.getElementById('history-body');
-const timerDisplay = document.getElementById('timer');
+    let state = {
+        userId: null,
+        questionIndex: 0,
+        currentQuestion: null,
+        startTime: null,
+        timerInterval: null,
+        chart: null,
+        zoomLevel: 1,
+        xMin: -10,
+        xMax: 10,
+        showStats: false,
+        userAnswers: []
+    };
 
-document.addEventListener('DOMContentLoaded', function() {
-    startBtn.addEventListener('click', startQuiz);
-    submitBtn.addEventListener('click', submitAnswer);
-    statsBtn.addEventListener('click', showStats);
-    
-    userIdInput.addEventListener('keypress', function(e) {
-        if (e.key === 'Enter') {
-            startQuiz();
-        }
-    });
-    
-    userAnswerInput.addEventListener('keypress', function(e) {
-        if (e.key === 'Enter') {
-            submitAnswer();
-        }
-    });
-});
+    const elements = {
+        userIdDisplay: document.getElementById('user-id-display'),
+        questionCounter: document.getElementById('question-counter'),
+        mathEquation: document.getElementById('math-equation'),
+        answerX1: document.getElementById('answer-x1'),
+        answerX2: document.getElementById('answer-x2'),
+        discriminantValue: document.getElementById('discriminant-value'),
+        coefficients: document.getElementById('coefficients'),
+        timer: document.getElementById('timer'),
+        prevBtn: document.getElementById('prev-btn'),
+        nextBtn: document.getElementById('next-btn'),
+        submitBtn: document.getElementById('submit-btn'),
+        revealBtn: document.getElementById('reveal-btn'),
+        statsBtn: document.getElementById('stats-btn'),
+        resultCard: document.getElementById('result-card'),
+        resultHeader: document.getElementById('result-header'),
+        resultIcon: document.getElementById('result-icon'),
+        resultTitle: document.getElementById('result-title'),
+        userAnswerDisplay: document.getElementById('user-answer-display'),
+        correctAnswerDisplay: document.getElementById('correct-answer-display'),
+        errorAnalysis: document.getElementById('error-analysis'),
+        visualHint: document.getElementById('visual-hint'),
+        statsPanel: document.getElementById('stats-panel'),
+        statTotal: document.getElementById('stat-total'),
+        statCorrect: document.getElementById('stat-correct'),
+        statAccuracy: document.getElementById('stat-accuracy'),
+        statAvgTime: document.getElementById('stat-avg-time'),
+        historyList: document.getElementById('history-list'),
+        zoomInBtn: document.getElementById('zoom-in-btn'),
+        zoomOutBtn: document.getElementById('zoom-out-btn'),
+        resetViewBtn: document.getElementById('reset-view-btn')
+    };
 
-function startTimer() {
-    startTime = Date.now();
-    timerInterval = setInterval(function() {
-        const elapsed = Math.floor((Date.now() - startTime) / 1000);
-        timerDisplay.textContent = `用时: ${elapsed}秒`;
-    }, 1000);
-}
-
-function stopTimer() {
-    if (timerInterval) {
-        clearInterval(timerInterval);
-        timerInterval = null;
-    }
-}
-
-function startQuiz() {
-    const userId = userIdInput.value.trim();
-    
-    if (!userId) {
-        showMessage('请输入用户ID', 'error');
-        return;
-    }
-    
-    currentUser = userId;
-    fetchQuestion(userId);
-}
-
-async function fetchQuestion(userId) {
-    showLoading(true);
-    
-    try {
-        const response = await fetch('/api/get_question', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ user_id: userId })
+    function init() {
+        loadStateFromStorage();
+        setupEventListeners();
+        initializeUser().then(() => {
+            loadQuestion(state.questionIndex);
         });
-        
-        const data = await response.json();
-        showLoading(false);
-        
-        if (data.success) {
-            displayQuestion(data);
-            startTimer();
-        } else {
-            showMessage(data.message, 'error');
+    }
+
+    function loadStateFromStorage() {
+        const savedState = localStorage.getItem('mathLabState');
+        if (savedState) {
+            try {
+                const parsed = JSON.parse(savedState);
+                state.userId = parsed.userId || null;
+                state.questionIndex = parsed.questionIndex || 0;
+            } catch (e) {
+                console.error('Failed to parse saved state:', e);
+            }
         }
-    } catch (error) {
-        showLoading(false);
-        showMessage('获取题目失败，请重试', 'error');
-        console.error('Error:', error);
     }
-}
 
-function displayQuestion(data) {
-    questionDisplay.textContent = data.question;
-    userAnswerInput.value = '';
-    questionSection.classList.remove('hidden');
-    resultSection.classList.add('hidden');
-    statsSection.classList.add('hidden');
-    historySection.classList.add('hidden');
-    questionSection.classList.add('animate-in');
-}
+    function saveStateToStorage() {
+        localStorage.setItem('mathLabState', JSON.stringify({
+            userId: state.userId,
+            questionIndex: state.questionIndex
+        }));
+    }
 
-async function submitAnswer() {
-    if (!currentUser) {
-        showMessage('请先输入用户ID', 'error');
-        return;
-    }
-    
-    const answer = userAnswerInput.value.trim();
-    
-    if (!answer) {
-        showMessage('请输入答案', 'error');
-        return;
-    }
-    
-    stopTimer();
-    showLoading(true);
-    
-    const currentStartTime = startTime ? startTime / 1000 : null;
-    
-    try {
-        const response = await fetch('/api/submit_answer', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                user_id: currentUser,
-                answer: answer,
-                start_time: currentStartTime
-            })
-        });
-        
-        const data = await response.json();
-        showLoading(false);
-        
-        if (data.success) {
-            displayResult(data);
-        } else {
-            showMessage(data.message, 'error');
+    async function initializeUser() {
+        if (!state.userId) {
+            try {
+                const response = await fetch('/api/generate_visitor_id');
+                const data = await response.json();
+                if (data.success) {
+                    state.userId = data.visitor_id;
+                    saveStateToStorage();
+                }
+            } catch (e) {
+                state.userId = 'visitor_' + Date.now();
+                saveStateToStorage();
+            }
         }
-    } catch (error) {
-        showLoading(false);
-        showMessage('提交答案失败，请重试', 'error');
-        console.error('Error:', error);
+        updateUserIdDisplay();
     }
-}
 
-function displayResult(data) {
-    resultSection.classList.remove('hidden');
-    resultSection.classList.add('animate-in');
-    
-    if (data.is_correct) {
-        resultHeader.className = 'card-header result-correct';
-        resultHeader.textContent = '✓ 答案正确！';
-    } else {
-        resultHeader.className = 'card-header result-incorrect';
-        resultHeader.textContent = '✗ 答案错误';
+    function updateUserIdDisplay() {
+        if (elements.userIdDisplay) {
+            elements.userIdDisplay.textContent = `访客ID: ${state.userId}`;
+        }
     }
-    
-    let html = `<p><strong>您的答案：</strong>${userAnswerInput.value}</p>`;
-    html += `<p><strong>正确答案：</strong>${data.correct_answer}</p>`;
-    html += `<p><strong>判分结果：</strong>${data.message}</p>`;
-    
-    if (data.time_spent !== null && data.time_spent !== undefined) {
-        html += `<p><strong>用时：</strong>${data.time_spent} 秒</p>`;
-    }
-    
-    resultBody.innerHTML = html;
-    
-    timerDisplay.textContent = '用时: 0秒';
-}
 
-async function showStats() {
-    if (!currentUser) {
-        showMessage('请先输入用户ID', 'error');
-        return;
+    function updateQuestionCounter() {
+        if (elements.questionCounter) {
+            elements.questionCounter.textContent = `题目: ${state.questionIndex + 1} / ∞`;
+        }
     }
-    
-    showLoading(true);
-    
-    try {
-        const response = await fetch(`/api/user_stats?user_id=${encodeURIComponent(currentUser)}`, {
-            method: 'GET',
-            headers: {
-                'Content-Type': 'application/json',
+
+    function setupEventListeners() {
+        if (elements.prevBtn) {
+            elements.prevBtn.addEventListener('click', () => navigateQuestion(-1));
+        }
+        if (elements.nextBtn) {
+            elements.nextBtn.addEventListener('click', () => navigateQuestion(1));
+        }
+        if (elements.submitBtn) {
+            elements.submitBtn.addEventListener('click', submitAnswer);
+        }
+        if (elements.revealBtn) {
+            elements.revealBtn.addEventListener('click', revealAnswer);
+        }
+        if (elements.statsBtn) {
+            elements.statsBtn.addEventListener('click', toggleStats);
+        }
+
+        if (elements.zoomInBtn) {
+            elements.zoomInBtn.addEventListener('click', () => adjustZoom(0.5));
+        }
+        if (elements.zoomOutBtn) {
+            elements.zoomOutBtn.addEventListener('click', () => adjustZoom(-0.5));
+        }
+        if (elements.resetViewBtn) {
+            elements.resetViewBtn.addEventListener('click', resetView);
+        }
+
+        [elements.answerX1, elements.answerX2].forEach(input => {
+            if (input) {
+                input.addEventListener('keypress', (e) => {
+                    if (e.key === 'Enter') {
+                        submitAnswer();
+                    }
+                });
+                input.addEventListener('input', () => {
+                    updateUserMarkers();
+                });
             }
         });
-        
-        const data = await response.json();
-        showLoading(false);
-        
-        if (data.success) {
-            displayStats(data);
-        } else {
-            showMessage(data.message, 'error');
-        }
-    } catch (error) {
-        showLoading(false);
-        showMessage('获取统计数据失败，请重试', 'error');
-        console.error('Error:', error);
     }
-}
 
-function displayStats(data) {
-    statsSection.classList.remove('hidden');
-    statsSection.classList.add('animate-in');
-    resultSection.classList.add('hidden');
-    
-    let statsHtml = `
-        <div class="stats-item">
-            <span class="stats-label">用户ID</span>
-            <span class="stats-value">${data.user_id}</span>
-        </div>
-        <div class="stats-item">
-            <span class="stats-label">总答题次数</span>
-            <span class="stats-value">${data.total_attempts} 次</span>
-        </div>
-        <div class="stats-item">
-            <span class="stats-label">正确次数</span>
-            <span class="stats-value">${data.correct_attempts} 次</span>
-        </div>
-        <div class="stats-item">
-            <span class="stats-label">正确率</span>
-            <span class="stats-value">${data.accuracy}%</span>
-        </div>
-        <div class="stats-item">
-            <span class="stats-label">平均用时</span>
-            <span class="stats-value">${data.avg_time_spent} 秒</span>
-        </div>
-    `;
-    
-    statsBody.innerHTML = statsHtml;
-    
-    if (data.history && data.history.length > 0) {
-        historySection.classList.remove('hidden');
-        historySection.classList.add('animate-in');
-        
-        let historyHtml = '';
-        for (let item of data.history) {
-            const correctClass = item.is_correct ? 'history-correct' : 'history-incorrect';
-            const resultText = item.is_correct ? '✓ 正确' : '✗ 错误';
-            
-            historyHtml += `
-                <div class="history-item ${correctClass}">
-                    <div class="history-question">${item.question_text}</div>
-                    <div class="history-details">您的答案: ${item.user_answer || '未作答'}</div>
-                    <div class="history-details">正确答案: ${item.correct_answer}</div>
-                    <div class="history-details">结果: ${resultText}</div>
-                    ${item.time_spent ? `<div class="history-details">用时: ${item.time_spent} 秒</div>` : ''}
-                    <div class="history-details">时间: ${item.timestamp}</div>
-                </div>
-            `;
+    function navigateQuestion(direction) {
+        const newIndex = state.questionIndex + direction;
+        if (newIndex >= 0) {
+            state.questionIndex = newIndex;
+            saveStateToStorage();
+            loadQuestion(newIndex);
         }
-        
-        historyBody.innerHTML = historyHtml;
-    } else {
-        historySection.classList.add('hidden');
     }
-}
 
-function showLoading(show) {
-    const buttons = document.querySelectorAll('.btn');
-    buttons.forEach(btn => {
-        if (show) {
-            btn.classList.add('loading');
-            btn.disabled = true;
-        } else {
-            btn.classList.remove('loading');
-            btn.disabled = false;
+    async function loadQuestion(questionIndex) {
+        showLoading(true);
+        hideResult();
+        clearInputs();
+        
+        try {
+            const response = await fetch('/api/get_question', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    user_id: state.userId,
+                    question_index: questionIndex
+                })
+            });
+
+            const data = await response.json();
+            showLoading(false);
+
+            if (data.success) {
+                state.currentQuestion = data.question;
+                state.startTime = data.start_time;
+                updateQuestionDisplay(data.question);
+                updateQuestionCounter();
+                updateNavigationButtons();
+                renderGraph(data.question);
+                startTimer();
+            } else {
+                showMessage(data.message || '加载题目失败');
+            }
+        } catch (error) {
+            showLoading(false);
+            console.error('Error loading question:', error);
+            showMessage('网络错误，请重试');
         }
-    });
-}
+    }
 
-function showMessage(message, type) {
-    alert(message);
-}
+    function updateQuestionDisplay(question) {
+        if (elements.mathEquation && question.equation_latex) {
+            katex.render(question.equation_latex, elements.mathEquation, {
+                displayMode: true,
+                throwOnError: false
+            });
+        }
+
+        if (elements.discriminantValue) {
+            const delta = question.discriminant;
+            let deltaText = `Δ = ${delta}`;
+            if (delta > 0) {
+                deltaText += ' (两个实根)';
+            } else if (delta === 0) {
+                deltaText += ' (一个重根)';
+            } else {
+                deltaText += ' (复数根)';
+            }
+            elements.discriminantValue.textContent = deltaText;
+        }
+
+        if (elements.coefficients) {
+            elements.coefficients.textContent = `a=${question.a}, b=${question.b}, c=${question.c}`;
+        }
+    }
+
+    function updateNavigationButtons() {
+        if (elements.prevBtn) {
+            elements.prevBtn.disabled = state.questionIndex === 0;
+        }
+    }
+
+    function clearInputs() {
+        if (elements.answerX1) elements.answerX1.value = '';
+        if (elements.answerX2) elements.answerX2.value = '';
+    }
+
+    function hideResult() {
+        if (elements.resultCard) {
+            elements.resultCard.classList.add('hidden');
+        }
+    }
+
+    function showResult(data, userAnswers) {
+        if (!elements.resultCard) return;
+
+        elements.resultCard.classList.remove('hidden');
+        elements.resultCard.classList.add('animate-in');
+
+        let headerClass = 'incorrect';
+        let icon = '✗';
+        let title = '答案错误';
+
+        if (data.is_correct) {
+            headerClass = 'correct';
+            icon = '✓';
+            title = '答案正确';
+        } else if (data.partial_correct) {
+            headerClass = 'partial';
+            icon = '◐';
+            title = '部分正确';
+        }
+
+        elements.resultHeader.className = 'result-header ' + headerClass;
+        if (elements.resultIcon) elements.resultIcon.textContent = icon;
+        if (elements.resultTitle) elements.resultTitle.textContent = title;
+
+        if (elements.userAnswerDisplay) {
+            const ua = [];
+            if (userAnswers.x1 !== null && userAnswers.x1 !== undefined) ua.push(`x₁ ≈ ${userAnswers.x1}`);
+            if (userAnswers.x2 !== null && userAnswers.x2 !== undefined) ua.push(`x₂ ≈ ${userAnswers.x2}`);
+            elements.userAnswerDisplay.textContent = ua.length ? ua.join(', ') : '未作答';
+        }
+
+        if (elements.correctAnswerDisplay && state.currentQuestion) {
+            const q = state.currentQuestion;
+            if (q.solution_type === 'real_equal') {
+                elements.correctAnswerDisplay.textContent = `x = ${q.x1}`;
+            } else if (q.solution_type === 'complex') {
+                elements.correctAnswerDisplay.textContent = q.solution_text;
+            } else {
+                elements.correctAnswerDisplay.textContent = `x₁ = ${q.x1}, x₂ = ${q.x2}`;
+            }
+        }
+
+        if (elements.errorAnalysis) {
+            let errorText = data.message;
+            if (data.error_x1 !== null || data.error_x2 !== null) {
+                const errors = [];
+                if (data.error_x1 !== null) errors.push(`误差₁: ${data.error_x1.toFixed(2)}`);
+                if (data.error_x2 !== null) errors.push(`误差₂: ${data.error_x2.toFixed(2)}`);
+                if (errors.length) {
+                    errorText += ` (${errors.join(', ')})`;
+                }
+            }
+            elements.errorAnalysis.textContent = errorText;
+        }
+
+        if (elements.visualHint) {
+            elements.visualHint.classList.remove('hidden');
+        }
+
+        updateChartWithMarkers(data, userAnswers);
+    }
+
+    function renderGraph(question) {
+        const ctx = document.getElementById('function-graph');
+        if (!ctx) return;
+
+        const a = question.a;
+        const b = question.b;
+        const c = question.c;
+
+        const baseRange = Math.max(Math.abs(question.x1), Math.abs(question.x2), 5);
+        state.xMin = -baseRange - 3;
+        state.xMax = baseRange + 3;
+
+        const xPoints = [];
+        const yPoints = [];
+        const step = (state.xMax - state.xMin) / 200;
+
+        for (let x = state.xMin; x <= state.xMax; x += step) {
+            const y = a * x * x + b * x + c;
+            xPoints.push(x);
+            yPoints.push(y);
+        }
+
+        const allY = yPoints.concat([0]);
+        const yMin = Math.min(...allY) - 5;
+        const yMax = Math.max(...allY) + 5;
+
+        const datasets = [
+            {
+                label: `y = ${a}x² + ${b > 0 ? '+' : ''}${b}x + ${c > 0 ? '+' : ''}${c}`,
+                data: xPoints.map((x, i) => ({ x: x, y: yPoints[i] })),
+                borderColor: '#6366f1',
+                backgroundColor: 'rgba(99, 102, 241, 0.1)',
+                borderWidth: 3,
+                pointRadius: 0,
+                fill: true,
+                tension: 0.1
+            }
+        ];
+
+        if (question.solution_type !== 'complex') {
+            const roots = [];
+            if (question.solution_type === 'real_equal') {
+                roots.push({ x: question.x1, y: 0 });
+            } else {
+                roots.push({ x: question.x1, y: 0 });
+                roots.push({ x: question.x2, y: 0 });
+            }
+
+            datasets.push({
+                label: '真实根',
+                data: roots,
+                backgroundColor: '#10b981',
+                borderColor: '#10b981',
+                pointRadius: 8,
+                pointHoverRadius: 12,
+                showLine: false,
+                pointStyle: 'circle'
+            });
+        }
+
+        if (state.chart) {
+            state.chart.destroy();
+        }
+
+        state.chart = new Chart(ctx, {
+            type: 'scatter',
+            data: { datasets },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: {
+                    mode: 'nearest',
+                    intersect: false
+                },
+                plugins: {
+                    legend: {
+                        display: false
+                    },
+                    tooltip: {
+                        backgroundColor: 'rgba(30, 41, 59, 0.95)',
+                        titleColor: '#f8fafc',
+                        bodyColor: '#94a3b8',
+                        borderColor: '#475569',
+                        borderWidth: 1,
+                        padding: 12,
+                        callbacks: {
+                            label: function(context) {
+                                return `(x: ${context.parsed.x.toFixed(2)}, y: ${context.parsed.y.toFixed(2)})`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        type: 'linear',
+                        position: 'center',
+                        min: state.xMin,
+                        max: state.xMax,
+                        grid: {
+                            color: 'rgba(71, 85, 105, 0.3)',
+                            zeroLineColor: '#94a3b8',
+                            zeroLineWidth: 2
+                        },
+                        ticks: {
+                            color: '#94a3b8',
+                            stepSize: 2
+                        }
+                    },
+                    y: {
+                        type: 'linear',
+                        position: 'center',
+                        min: yMin,
+                        max: yMax,
+                        grid: {
+                            color: 'rgba(71, 85, 105, 0.3)',
+                            zeroLineColor: '#94a3b8',
+                            zeroLineWidth: 2
+                        },
+                        ticks: {
+                            color: '#94a3b8'
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    function updateUserMarkers() {
+        if (!state.chart || !state.currentQuestion) return;
+
+        const x1 = parseFloat(elements.answerX1?.value);
+        const x2 = parseFloat(elements.answerX2?.value);
+
+        const userPoints = [];
+        if (!isNaN(x1)) {
+            userPoints.push({ x: x1, y: 0 });
+        }
+        if (!isNaN(x2) && x2 !== x1) {
+            userPoints.push({ x: x2, y: 0 });
+        }
+
+        let userDatasetIndex = -1;
+        state.chart.data.datasets.forEach((ds, idx) => {
+            if (ds.label === '用户答案') {
+                userDatasetIndex = idx;
+            }
+        });
+
+        if (userPoints.length > 0) {
+            const userDataset = {
+                label: '用户答案',
+                data: userPoints,
+                backgroundColor: '#f59e0b',
+                borderColor: '#f59e0b',
+                pointRadius: 10,
+                pointHoverRadius: 14,
+                pointStyle: 'triangle',
+                showLine: false
+            };
+
+            if (userDatasetIndex >= 0) {
+                state.chart.data.datasets[userDatasetIndex] = userDataset;
+            } else {
+                state.chart.data.datasets.push(userDataset);
+            }
+        } else if (userDatasetIndex >= 0) {
+            state.chart.data.datasets.splice(userDatasetIndex, 1);
+        }
+
+        state.chart.update();
+    }
+
+    function updateChartWithMarkers(result, userAnswers) {
+        updateUserMarkers();
+    }
+
+    function adjustZoom(delta) {
+        if (!state.chart) return;
+        
+        state.zoomLevel = Math.max(0.5, Math.min(5, state.zoomLevel + delta));
+        
+        const centerX = (state.xMin + state.xMax) / 2;
+        const range = (state.xMax - state.xMin) / state.zoomLevel;
+        
+        const newMin = centerX - range / 2;
+        const newMax = centerX + range / 2;
+        
+        state.chart.options.scales.x.min = newMin;
+        state.chart.options.scales.x.max = newMax;
+        state.chart.update();
+    }
+
+    function resetView() {
+        if (!state.chart || !state.currentQuestion) return;
+        
+        const baseRange = Math.max(Math.abs(state.currentQuestion.x1), Math.abs(state.currentQuestion.x2), 5);
+        state.xMin = -baseRange - 3;
+        state.xMax = baseRange + 3;
+        state.zoomLevel = 1;
+        
+        state.chart.options.scales.x.min = state.xMin;
+        state.chart.options.scales.x.max = state.xMax;
+        state.chart.update();
+    }
+
+    async function submitAnswer() {
+        if (!state.currentQuestion) return;
+
+        stopTimer();
+
+        const answerX1 = elements.answerX1?.value;
+        const answerX2 = elements.answerX2?.value;
+
+        showLoading(true);
+
+        try {
+            const response = await fetch('/api/submit_answer', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    user_id: state.userId,
+                    question_index: state.questionIndex,
+                    answer_x1: answerX1,
+                    answer_x2: answerX2,
+                    start_time: state.startTime
+                })
+            });
+
+            const data = await response.json();
+            showLoading(false);
+
+            if (data.success) {
+                const userAnswers = {
+                    x1: answerX1 ? parseFloat(answerX1) : null,
+                    x2: answerX2 ? parseFloat(answerX2) : null
+                };
+                showResult(data, userAnswers);
+            } else {
+                showMessage(data.message || '提交失败');
+            }
+        } catch (error) {
+            showLoading(false);
+            console.error('Error submitting answer:', error);
+            showMessage('网络错误，请重试');
+        }
+    }
+
+    function revealAnswer() {
+        if (!state.currentQuestion) return;
+
+        const q = state.currentQuestion;
+        
+        if (elements.answerX1) {
+            elements.answerX1.value = q.x1;
+        }
+        if (elements.answerX2 && q.solution_type !== 'real_equal') {
+            elements.answerX2.value = q.x2;
+        } else if (elements.answerX2) {
+            elements.answerX2.value = '';
+        }
+
+        updateUserMarkers();
+
+        const fakeResult = {
+            is_correct: true,
+            partial_correct: true,
+            message: '答案已显示',
+            error_x1: 0,
+            error_x2: q.solution_type === 'real_equal' ? null : 0
+        };
+
+        const userAnswers = {
+            x1: q.x1,
+            x2: q.solution_type === 'real_equal' ? null : q.x2
+        };
+
+        showResult(fakeResult, userAnswers);
+    }
+
+    async function toggleStats() {
+        state.showStats = !state.showStats;
+        
+        if (state.showStats) {
+            await loadStats();
+            if (elements.statsPanel) {
+                elements.statsPanel.classList.remove('hidden');
+                elements.statsPanel.classList.add('animate-in');
+            }
+        } else {
+            if (elements.statsPanel) {
+                elements.statsPanel.classList.add('hidden');
+            }
+        }
+    }
+
+    async function loadStats() {
+        try {
+            const response = await fetch(`/api/user_stats?user_id=${encodeURIComponent(state.userId)}`);
+            const data = await response.json();
+
+            if (data.success) {
+                if (elements.statTotal) elements.statTotal.textContent = data.total_attempts;
+                if (elements.statCorrect) elements.statCorrect.textContent = data.correct_attempts;
+                if (elements.statAccuracy) elements.statAccuracy.textContent = `${data.accuracy}%`;
+                if (elements.statAvgTime) elements.statAvgTime.textContent = `${data.avg_time_spent}s`;
+
+                if (elements.historyList && data.history) {
+                    let historyHtml = '';
+                    data.history.forEach(h => {
+                        let resultClass = 'incorrect';
+                        let resultText = '错误';
+                        if (h.is_correct) {
+                            resultClass = 'correct';
+                            resultText = '正确';
+                        } else if (h.partial_correct) {
+                            resultClass = 'partial';
+                            resultText = '部分正确';
+                        }
+
+                        historyHtml += `
+                            <div class="history-item ${resultClass}">
+                                <div class="history-question">题目 #${h.question_index + 1}: ${h.a}x² + ${h.b}x + ${h.c} = 0</div>
+                                <div class="history-detail">您的答案: x₁=${h.user_answer_x1 ?? '-'}, x₂=${h.user_answer_x2 ?? '-'}</div>
+                                <div class="history-detail">正确答案: x₁=${h.x1_correct}, x₂=${h.x2_correct}</div>
+                                <div class="history-detail">结果: ${resultText} | 用时: ${h.time_spent ?? '-'}s</div>
+                            </div>
+                        `;
+                    });
+
+                    elements.historyList.innerHTML = historyHtml || '<div style="color: var(--text-secondary); text-align: center; padding: 20px;">暂无答题记录</div>';
+                }
+            }
+        } catch (error) {
+            console.error('Error loading stats:', error);
+        }
+    }
+
+    function startTimer() {
+        stopTimer();
+        let seconds = 0;
+        
+        if (elements.timer) {
+            elements.timer.textContent = '00:00';
+        }
+
+        state.timerInterval = setInterval(() => {
+            seconds++;
+            const mins = Math.floor(seconds / 60).toString().padStart(2, '0');
+            const secs = (seconds % 60).toString().padStart(2, '0');
+            if (elements.timer) {
+                elements.timer.textContent = `${mins}:${secs}`;
+            }
+        }, 1000);
+    }
+
+    function stopTimer() {
+        if (state.timerInterval) {
+            clearInterval(state.timerInterval);
+            state.timerInterval = null;
+        }
+    }
+
+    function showLoading(show) {
+        const buttons = document.querySelectorAll('.btn, .nav-btn, .graph-btn');
+        buttons.forEach(btn => {
+            if (show) {
+                btn.classList.add('loading');
+            } else {
+                btn.classList.remove('loading');
+            }
+        });
+    }
+
+    function showMessage(msg) {
+        alert(msg);
+    }
+
+    return {
+        init: init
+    };
+
+})();
+
+document.addEventListener('DOMContentLoaded', function() {
+    MathLabApp.init();
+});
