@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>千人千面智能出题系统</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>千人千面智能出题系统</h1>
+            <p class="subtitle">基于SHA-256哈希算法的确定性题目生成</p>
+        </header>
+
+        <section id="user-section">
+            <div class="form-group">
+                <label for="user-id">用户ID</label>
+                <input type="text" id="user-id" placeholder="请输入您的用户ID" required>
+                <button id="start-btn" class="btn btn-primary">开始答题</button>
+            </div>
+        </section>
+
+        <section id="question-section" class="hidden">
+            <div class="card">
+                <div class="card-header">
+                    <span id="question-type">一元二次方程求解</span>
+                    <span id="timer">用时: 0秒</span>
+                </div>
+                <div class="card-body">
+                    <div id="question-display" class="question-text"></div>
+                    <div class="form-group">
+                        <label for="user-answer">您的答案</label>
+                        <input type="text" id="user-answer" placeholder="输入答案，多个答案用空格或逗号分隔">
+                        <button id="submit-btn" class="btn btn-success">提交答案</button>
+                        <button id="stats-btn" class="btn btn-info">查看统计</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="result-section" class="hidden">
+            <div class="card" id="result-card">
+                <div class="card-header" id="result-header">
+                    判分结果
+                </div>
+                <div class="card-body" id="result-body"></div>
+            </div>
+        </section>
+
+        <section id="stats-section" class="hidden">
+            <div class="card">
+                <div class="card-header">
+                    用户统计数据
+                </div>
+                <div class="card-body" id="stats-body"></div>
+            </div>
+        </section>
+
+        <section id="history-section" class="hidden">
+            <div class="card">
+                <div class="card-header">
+                    答题历史记录
+                </div>
+                <div class="card-body" id="history-body"></div>
+            </div>
+        </section>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
