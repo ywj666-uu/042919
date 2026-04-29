@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>可视化数学实验室 - 智能出题系统</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$'], ['\\(', '\\)']],
+                displayMath: [['$$', '$$'], ['\\[', '\\]']],
+                processEscapes: true
+            },
+            options: {
+                skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre']
+            },
+            startup: {
+                pageReady: () => {
+                    return MathJax.startup.defaultPageReady();
+                }
+            }
+        };
+    </script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="lab-container">
+        <header class="lab-header">
+            <div class="logo-section">
+                <div class="logo-icon">
+                    <span>∫</span>
+                </div>
+                <div class="title-text">
+                    <h1>可视化数学实验室</h1>
+                    <p class="subtitle">Visual Math Laboratory</p>
+                </div>
+            </div>
+            <div class="status-bar">
+                <span id="user-id-display">访客ID: 生成中...</span>
+                <span id="question-counter">题目: 1 / ∞</span>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <div class="split-layout">
+                <div class="left-panel">
+                    <div class="question-card">
+                        <div class="card-header">
+                            <span class="question-type-badge">一元二次方程</span>
+                            <div class="navigation-controls">
+                                <button id="prev-btn" class="nav-btn" title="上一题">
+                                    <span class="nav-icon">◀</span>
+                                </button>
+                                <button id="next-btn" class="nav-btn" title="下一题">
+                                    <span class="nav-icon">▶</span>
+                                </button>
+                            </div>
+                        </div>
+                        
+                        <div class="question-display">
+                            <div class="question-label">求解方程</div>
+                            <div id="math-equation" class="math-display"></div>
+                        </div>
+
+                        <div class="answer-section">
+                            <div class="input-group">
+                                <label for="user-answer">输入根的值</label>
+                                <div class="answer-inputs">
+                                    <input type="number" id="answer-x1" placeholder="x₁" step="any">
+                                    <span class="separator">,</span>
+                                    <input type="number" id="answer-x2" placeholder="x₂" step="any">
+                                </div>
+                            </div>
+                            
+                            <div class="action-buttons">
+                                <button id="submit-btn" class="btn btn-primary">
+                                    <span class="btn-icon">✓</span> 提交答案
+                                </button>
+                                <button id="reveal-btn" class="btn btn-secondary">
+                                    <span class="btn-icon">?</span> 显示答案
+                                </button>
+                                <button id="stats-btn" class="btn btn-info">
+                                    <span class="btn-icon">📊</span> 统计数据
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="info-panel">
+                            <div class="info-item">
+                                <span class="info-label">判别式:</span>
+                                <span id="discriminant-value" class="info-value">Δ = ?</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label">用时:</span>
+                                <span id="timer" class="info-value">00:00</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label">系数:</span>
+                                <span id="coefficients" class="info-value">a=?, b=?, c=?</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="result-card" class="result-card hidden">
+                        <div id="result-header" class="result-header">
+                            <span id="result-icon"></span>
+                            <span id="result-title">结果</span>
+                        </div>
+                        <div class="result-body">
+                            <div class="result-row">
+                                <span class="result-label">您的答案:</span>
+                                <span id="user-answer-display" class="result-value">-</span>
+                            </div>
+                            <div class="result-row">
+                                <span class="result-label">正确答案:</span>
+                                <span id="correct-answer-display" class="result-value">-</span>
+                            </div>
+                            <div class="result-row">
+                                <span class="result-label">误差分析:</span>
+                                <span id="error-analysis" class="result-value">-</span>
+                            </div>
+                            <div id="visual-hint" class="visual-hint hidden">
+                                <p>💡 提示: 观察图表中曲线与x轴的交点位置</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="right-panel">
+                    <div class="graph-card">
+                        <div class="card-header">
+                            <span class="graph-title">函数图像</span>
+                            <div class="graph-controls">
+                                <button id="zoom-in-btn" class="graph-btn" title="放大">+</button>
+                                <button id="zoom-out-btn" class="graph-btn" title="缩小">−</button>
+                                <button id="reset-view-btn" class="graph-btn" title="重置视图">⟲</button>
+                            </div>
+                        </div>
+                        <div class="graph-container">
+                            <canvas id="function-graph"></canvas>
+                        </div>
+                        <div class="graph-legend">
+                            <div class="legend-item">
+                                <span class="legend-color color-parabola"></span>
+                                <span>抛物线 y = ax² + bx + c</span>
+                            </div>
+                            <div class="legend-item">
+                                <span class="legend-color color-correct"></span>
+                                <span>真实根位置</span>
+                            </div>
+                            <div class="legend-item">
+                                <span class="legend-color color-user"></span>
+                                <span>您的答案位置</span>
+                            </div>
+                            <div class="legend-item">
+                                <span class="legend-color color-axis"></span>
+                                <span>坐标轴</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="stats-panel" class="stats-card hidden">
+                        <div class="card-header">
+                            <span class="stats-title">学习统计</span>
+                        </div>
+                        <div class="stats-grid">
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-total">0</div>
+                                <div class="stat-label">总答题数</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-correct">0</div>
+                                <div class="stat-label">正确数</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-accuracy">0%</div>
+                                <div class="stat-label">正确率</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-value" id="stat-avg-time">0s</div>
+                                <div class="stat-label">平均用时</div>
+                            </div>
+                        </div>
+                        <div class="history-section">
+                            <h4>最近记录</h4>
+                            <div id="history-list" class="history-list"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
