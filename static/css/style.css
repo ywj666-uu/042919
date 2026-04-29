@@ -78,7 +78,36 @@ body {
 .title-text .subtitle {
     font-size: 0.85rem;
     color: var(--text-secondary);
-    letter-spacing: 0.5px;
+}
+
+.connection-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+}
+
+.connection-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent-color);
+    animation: pulse 1.5s infinite;
+}
+
+.connection-dot.connected {
+    background: var(--secondary-color);
+    animation: none;
+}
+
+.connection-dot.disconnected {
+    background: var(--danger-color);
+    animation: pulse 0.5s infinite;
+}
+
+.connection-dot.reconnecting {
+    background: var(--accent-color);
+    animation: pulse 0.8s infinite;
 }
 
 .status-bar {
@@ -994,5 +1023,140 @@ body {
     
     .ai-message {
         max-width: 100%;
+    }
+}
+
+.graph-container {
+    position: relative;
+    overflow: hidden;
+    cursor: crosshair;
+}
+
+#function-graph {
+    touch-action: none;
+}
+
+.graph-container.dragging {
+    cursor: grabbing;
+}
+
+.graph-container.panning {
+    cursor: move;
+}
+
+.canvas-hint {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(30, 41, 59, 0.9);
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+    border: 1px solid var(--border-color);
+}
+
+.graph-container:hover .canvas-hint {
+    opacity: 1;
+}
+
+.canvas-hint .hint-key {
+    display: inline-block;
+    background: var(--primary-color);
+    color: white;
+    padding: 2px 6px;
+    border-radius: 4px;
+    margin: 0 4px;
+    font-size: 0.75rem;
+}
+
+.drag-indicator {
+    position: absolute;
+    top: 20px;
+    right: 20px;
+    background: rgba(239, 68, 68, 0.9);
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    color: white;
+    display: none;
+    animation: pulse 1s infinite;
+}
+
+.drag-indicator.active {
+    display: block;
+}
+
+.coordinate-display {
+    position: absolute;
+    top: 20px;
+    left: 20px;
+    background: rgba(30, 41, 59, 0.9);
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    font-family: inherit;
+}
+
+.coordinate-display .coord-label {
+    color: var(--text-secondary);
+    margin-right: 8px;
+}
+
+.coordinate-display .coord-value {
+    color: var(--primary-color);
+    font-weight: 600;
+}
+
+.graph-info-panel {
+    position: absolute;
+    bottom: 50px;
+    right: 20px;
+    background: rgba(30, 41, 59, 0.9);
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    font-size: 0.75rem;
+    max-width: 200px;
+}
+
+.graph-info-panel .info-title {
+    color: var(--primary-color);
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.graph-info-panel .info-item {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 4px;
+    color: var(--text-secondary);
+}
+
+.graph-info-panel .info-value {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+@media (max-width: 768px) {
+    .canvas-hint {
+        display: none;
+    }
+    
+    .coordinate-display {
+        top: auto;
+        bottom: 10px;
+        left: 10px;
+        font-size: 0.7rem;
+    }
+    
+    .graph-info-panel {
+        display: none;
     }
 }

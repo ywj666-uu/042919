@@ -1,6 +1,15 @@
 const MathLabApp = (function() {
     'use strict';
 
+    const CONFIG = {
+        WEBSOCKET_PATH: '/socket.io',
+        HEARTBEAT_INTERVAL: 20000,
+        RECONNECT_ATTEMPTS: 10,
+        RECONNECT_DELAY: 2000,
+        RECONNECT_DELAY_MAX: 10000,
+        USE_CANVAS_ENGINE: true
+    };
+
     let state = {
         userId: null,
         questionIndex: 0,
@@ -8,6 +17,7 @@ const MathLabApp = (function() {
         startTime: null,
         timerInterval: null,
         chart: null,
+        canvasEngine: null,
         zoomLevel: 1,
         xMin: -10,
         xMax: 10,
@@ -20,7 +30,13 @@ const MathLabApp = (function() {
         isListening: false,
         currentListeningField: null,
         recognitionSupported: false,
-        synthesisSupported: false
+        synthesisSupported: false,
+        socket: null,
+        isSocketConnected: false,
+        reconnectAttempts: 0,
+        reconnectDelay: CONFIG.RECONNECT_DELAY,
+        heartbeatTimer: null,
+        pendingRequests: []
     };
 
     const elements = {
@@ -62,10 +78,31 @@ const MathLabApp = (function() {
         voiceCommandStatus: document.getElementById('voice-command-status'),
         aiConversationCard: document.getElementById('ai-conversation-card'),
         aiConversationBody: document.getElementById('ai-conversation-body'),
-        closeAiBtn: document.getElementById('close-ai-btn')
+        closeAiBtn: document.getElementById('close-ai-btn'),
+        connectionDot: document.getElementById('connection-dot'),
+        connectionText: document.getElementById('connection-text'),
+        connectionStatus: document.getElementById('connection-status')
     };
 
     const VoiceParser = {
+        commandPatterns: {
+            set_root: [
+                /x[₁1]\s*[=等于是为\s:：]*([-−]?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/i,
+                /x[₂2]\s*[=等于是为\s:：]*([-−]?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/i,
+                /(第一个根|第一根)\s*[=等于是为\s:：]*([-−]?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/i,
+                /(第二个根|第二根)\s*[=等于是为\s:：]*([-−]?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/i,
+            ],
+            submit: [/提交|确认答案|交卷|完成/i],
+            reveal: [/显示答案|看答案|答案是什么|正确答案/i],
+            next: [/下一题|下一个|下道题|next/i],
+            prev: [/上一题|上一个|上道题|previous/i],
+            stats: [/统计|成绩|记录|数据|statistics|stats/i],
+            zoom_in: [/放大|zoom in|变大/i],
+            zoom_out: [/缩小|zoom out|变小/i],
+            reset: [/重置|reset|恢复|回到原位/i],
+            question: [/为什么|怎么|什么是|解释|讲解|说明|什么/i],
+        },
+        
         chineseNumbers: {
             '零': 0, '〇': 0, '0': 0,
             '一': 1, '壹': 1, '1': 1,
@@ -82,28 +119,30 @@ const MathLabApp = (function() {
             '千': 1000, '仟': 1000,
             '万': 10000, '萬': 10000
         },
-
+        
         parseChineseNumber(text) {
             if (!text) return null;
+            text = text.replace('−', '-');
             
-            const arabicMatch = text.match(/-?\d+(\.\d+)?/);
+            let arabicMatch = text.match(/-?\d+(\.\d+)?/);
             if (arabicMatch) {
-                return parseFloat(arabicMatch[0]);
+                try {
+                    return parseFloat(arabicMatch[0]);
+                } catch (e) {}
+            }
+            
+            let isNegative = false;
+            if (text.includes('负') || text.startsWith('-')) {
+                isNegative = true;
+                text = text.replace('负', '').replace('-', '');
             }
             
             let result = 0;
             let temp = 0;
-            let isNegative = false;
             
-            if (text.includes('负') || text.includes('-')) {
-                isNegative = true;
-                text = text.replace(/负/g, '').replace(/-/g, '');
-            }
-            
-            const chars = text.split('');
-            for (let char of chars) {
-                const num = this.chineseNumbers[char];
-                if (num !== undefined) {
+            for (let char of text) {
+                if (char in this.chineseNumbers) {
+                    let num = this.chineseNumbers[char];
                     if (num >= 10) {
                         if (temp === 0) temp = 1;
                         result += temp * num;
@@ -115,15 +154,14 @@ const MathLabApp = (function() {
             }
             result += temp;
             
-            if (text.includes('点') || text.includes('.')) {
-                const parts = text.split(/[点.]/);
+            if (text.includes('点')) {
+                let parts = text.split('点');
                 if (parts.length > 1) {
                     let decimal = 0;
-                    let decimalChars = parts[1].split('');
-                    for (let i = 0; i < decimalChars.length; i++) {
-                        const num = this.chineseNumbers[decimalChars[i]];
-                        if (num !== undefined) {
-                            decimal += num * Math.pow(10, -(i + 1));
+                    for (let i = 0; i < parts[1].length; i++) {
+                        let c = parts[1][i];
+                        if (c in this.chineseNumbers && this.chineseNumbers[c] < 10) {
+                            decimal += this.chineseNumbers[c] * Math.pow(10, -(i + 1));
                         }
                     }
                     result += decimal;
@@ -132,163 +170,318 @@ const MathLabApp = (function() {
             
             return isNegative ? -result : result;
         },
-
-        parseRootAssignment(text) {
-            const patterns = [
-                /(x\s*[₁12])\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
-                /([xX][₁₁2])\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
-                /(第一个根|第一根|x1|X1)\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
-                /(第二个根|第二根|x2|X2)\s*[=等于是为\s:：]*(-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gi,
-            ];
+        
+        parse(text) {
+            if (!text || !text.trim()) {
+                return { type: 'empty', text: text };
+            }
             
-            let results = { x1: null, x2: null };
+            text = text.trim();
             
-            for (let pattern of patterns) {
-                let match;
-                while ((match = pattern.exec(text)) !== null) {
-                    let key = match[1].toLowerCase();
-                    let valueText = match[2];
-                    let value = this.parseChineseNumber(valueText);
-                    
-                    if (key.includes('1') || key.includes('₁') || key.includes('第一') || key.includes('第一个')) {
-                        results.x1 = value;
-                    } else if (key.includes('2') || key.includes('₂') || key.includes('第二') || key.includes('第二个')) {
-                        results.x2 = value;
+            for (let cmdType in this.commandPatterns) {
+                for (let pattern of this.commandPatterns[cmdType]) {
+                    let matches = pattern.exec(text);
+                    if (matches) {
+                        if (cmdType === 'set_root') {
+                            let fullMatch = matches[0];
+                            let value = matches[1] || matches[2];
+                            
+                            if (fullMatch.includes('1') || fullMatch.includes('₁') || fullMatch.includes('第一')) {
+                                return {
+                                    type: 'set_root',
+                                    root_index: 0,
+                                    value: this.parseChineseNumber(value || fullMatch),
+                                    text: text,
+                                    confidence: 0.85
+                                };
+                            } else if (fullMatch.includes('2') || fullMatch.includes('₂') || fullMatch.includes('第二')) {
+                                return {
+                                    type: 'set_root',
+                                    root_index: 1,
+                                    value: this.parseChineseNumber(value || fullMatch),
+                                    text: text,
+                                    confidence: 0.85
+                                };
+                            }
+                        }
+                        
+                        return {
+                            type: cmdType,
+                            text: text,
+                            confidence: 0.9
+                        };
                     }
                 }
             }
             
-            if (results.x1 === null && results.x2 === null) {
-                const numbers = [];
-                const numPattern = /-?\d+(\.\d+)?|[零一二两三四五六七八九十百千万点]+/g;
+            let numbers = [];
+            let numPatterns = [
+                /-?\d+(\.\d+)?/g,
+                /[负]?[零一二两三四五六七八九十百千万点]+/g
+            ];
+            
+            for (let pattern of numPatterns) {
                 let match;
-                while ((match = numPattern.exec(text)) !== null) {
-                    const num = this.parseChineseNumber(match[0]);
-                    if (num !== null) {
+                while ((match = pattern.exec(text)) !== null) {
+                    let num = this.parseChineseNumber(match[0]);
+                    if (num !== null && !numbers.includes(num)) {
                         numbers.push(num);
                     }
                 }
-                
-                if (numbers.length >= 1) results.x1 = numbers[0];
-                if (numbers.length >= 2) results.x2 = numbers[1];
             }
             
-            return results;
-        },
-
-        parseCommand(text) {
-            const lowerText = text.toLowerCase().trim();
-            
-            if (/提交|确认答案|交卷|提交答案/.test(lowerText)) {
-                return { type: 'submit' };
+            if (numbers.length >= 1) {
+                return {
+                    type: 'set_roots',
+                    roots: numbers.slice(0, 2),
+                    text: text,
+                    confidence: 0.75
+                };
             }
             
-            if (/显示答案|看答案|答案是什么|正确答案/.test(lowerText)) {
-                return { type: 'reveal' };
-            }
-            
-            if (/下一题|下一个|下道题|next/.test(lowerText)) {
-                return { type: 'next' };
-            }
-            
-            if (/上一题|上一个|上道题|previous/.test(lowerText)) {
-                return { type: 'prev' };
-            }
-            
-            if (/统计|成绩|记录|数据|statistics|stats/.test(lowerText)) {
-                return { type: 'stats' };
-            }
-            
-            if (/放大|zoom in|变大/.test(lowerText)) {
-                return { type: 'zoom_in' };
-            }
-            
-            if (/缩小|zoom out|变小/.test(lowerText)) {
-                return { type: 'zoom_out' };
-            }
-            
-            if (/重置|reset|恢复/.test(lowerText)) {
-                return { type: 'reset_view' };
-            }
-            
-            if (/x[₁12]|根等于|x1|x2/.test(lowerText) || 
-                /[负零一二两三四五六七八九十百千万点]+/.test(text) ||
-                /\d+/.test(text)) {
-                const roots = this.parseRootAssignment(text);
-                if (roots.x1 !== null || roots.x2 !== null) {
-                    return { type: 'set_roots', x1: roots.x1, x2: roots.x2 };
-                }
-            }
-            
-            if (/为什么|怎么|什么是|解释|讲解|说明|什么/.test(text)) {
-                return { type: 'question', text: text };
-            }
-            
-            return { type: 'unknown', text: text };
+            return {
+                type: 'unknown',
+                text: text,
+                confidence: 0.3
+            };
         }
     };
 
-    const AIAssistant = {
-        knowledgeBase: {
-            '开口向上': '当一元二次方程的二次项系数 a > 0 时，抛物线开口向上。你可以想象一个笑脸形状 😊。',
-            '开口向下': '当一元二次方程的二次项系数 a < 0 时，抛物线开口向下。你可以想象一个哭脸形状 😢。',
-            '判别式': '判别式 Δ = b² - 4ac 决定了方程根的情况：\n• Δ > 0：两个不同的实根\n• Δ = 0：一个重根\n• Δ < 0：两个共轭复根',
-            'Δ=0': '当判别式 Δ = 0 时，方程有且只有一个实根（重根）。这时抛物线与x轴相切于一点。',
-            'Δ大于0': '当判别式 Δ > 0 时，方程有两个不同的实根。这时抛物线与x轴交于两个不同的点。',
-            'Δ小于0': '当判别式 Δ < 0 时，方程没有实根，只有两个共轭复根。这时抛物线与x轴没有交点。',
-            '一元二次方程': '一元二次方程的一般形式是 ax² + bx + c = 0 (a ≠ 0)。\n解法有：\n1. 公式法：x = (-b ± √Δ) / 2a\n2. 因式分解法\n3. 配方法',
-            '求根公式': '一元二次方程的求根公式是：\n\nx₁,₂ = (-b ± √(b² - 4ac)) / 2a\n\n其中 Δ = b² - 4ac 称为判别式。',
-            '顶点': '抛物线的顶点坐标是 (-b/(2a), f(-b/(2a)))。\n当 a > 0 时，顶点是最低点；\n当 a < 0 时，顶点是最高点。',
-            '对称轴': '抛物线的对称轴是直线 x = -b/(2a)。\n这条直线垂直于x轴，并经过顶点。',
-            '韦达定理': '韦达定理描述了根与系数的关系：\n• x₁ + x₂ = -b/a\n• x₁ × x₂ = c/a\n\n利用韦达定理可以在不解方程的情况下计算根的和与积。',
-            '因式分解': '因式分解法解一元二次方程：\n1. 将方程化为标准形式\n2. 将二次三项式分解为两个一次式的乘积\n3. 令每个一次式等于0，解出根\n\n例如：x² - 5x + 6 = 0 可分解为 (x-2)(x-3) = 0，根为 x=2 和 x=3。',
-            '配方法': '配方法解一元二次方程步骤：\n1. 将常数项移到等号右边\n2. 两边同时除以二次项系数a\n3. 两边同时加上一次项系数一半的平方\n4. 左边配成完全平方，右边合并\n5. 开平方求解',
-            '图像为什么开口向上': '这取决于二次项系数 a 的符号：\n• 当 a > 0 时，x² 的系数为正，随着 |x| 增大，函数值趋向正无穷，所以开口向上。\n• 当 a < 0 时，x² 的系数为负，随着 |x| 增大，函数值趋向负无穷，所以开口向下。\n\n你可以把 a 看作是"开口方向控制器"！'
+    const WebSocketManager = {
+        init() {
+            this.connect();
         },
-
-        answerQuestion(question, currentQuestion) {
-            const q = question.toLowerCase();
-            
-            for (let [key, answer] of Object.entries(this.knowledgeBase)) {
-                if (q.includes(key.toLowerCase())) {
-                    return answer;
-                }
+        
+        connect() {
+            if (state.socket && state.socket.connected) {
+                console.log('[WebSocket] Already connected');
+                return;
             }
             
-            if (currentQuestion) {
-                if (q.includes('a') || q.includes('二次项系数')) {
-                    return `当前方程的二次项系数 a = ${currentQuestion.a}。${currentQuestion.a > 0 ? '因为 a > 0，所以抛物线开口向上。' : '因为 a < 0，所以抛物线开口向下。'}`;
+            this.updateConnectionStatus('connecting');
+            
+            try {
+                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const host = window.location.host;
+                
+                console.log(`[WebSocket] Connecting to ${protocol}//${host}${CONFIG.WEBSOCKET_PATH}`);
+                
+                state.socket = io(`${protocol}//${host}`, {
+                    path: CONFIG.WEBSOCKET_PATH,
+                    reconnection: false,
+                    transports: ['websocket', 'polling'],
+                    timeout: 10000
+                });
+                
+                this.setupListeners();
+                
+            } catch (e) {
+                console.error('[WebSocket] Connection error:', e);
+                this.handleDisconnect();
+            }
+        },
+        
+        setupListeners() {
+            state.socket.on('connect', () => {
+                console.log('[WebSocket] Connected');
+                state.isSocketConnected = true;
+                state.reconnectAttempts = 0;
+                state.reconnectDelay = CONFIG.RECONNECT_DELAY;
+                
+                this.updateConnectionStatus('connected');
+                this.startHeartbeat();
+                
+                if (state.userId) {
+                    this.authenticate();
                 }
-                if (q.includes('b') || q.includes('一次项系数')) {
-                    return `当前方程的一次项系数 b = ${currentQuestion.b}。`;
+                
+                this.processPendingRequests();
+            });
+            
+            state.socket.on('disconnect', (reason) => {
+                console.log('[WebSocket] Disconnected:', reason);
+                state.isSocketConnected = false;
+                this.stopHeartbeat();
+                this.updateConnectionStatus('disconnected');
+                
+                if (reason !== 'io client disconnect') {
+                    this.scheduleReconnect();
                 }
-                if (q.includes('c') || q.includes('常数项')) {
-                    return `当前方程的常数项 c = ${currentQuestion.c}。`;
+            });
+            
+            state.socket.on('connect_error', (error) => {
+                console.error('[WebSocket] Connect error:', error);
+                this.updateConnectionStatus('disconnected');
+                this.scheduleReconnect();
+            });
+            
+            state.socket.on('connected', (data) => {
+                console.log('[WebSocket] Server acknowledged:', data);
+            });
+            
+            state.socket.on('authenticated', (data) => {
+                console.log('[WebSocket] Authenticated:', data);
+                if (data.current_question_index !== undefined) {
+                    state.questionIndex = data.current_question_index;
                 }
-                if (q.includes('判别式') || q.includes('delta') || q.includes('Δ')) {
-                    const delta = currentQuestion.discriminant;
-                    let explanation = `当前方程的判别式 Δ = b² - 4ac = ${currentQuestion.b}² - 4×${currentQuestion.a}×${currentQuestion.c} = ${delta}。\n\n`;
-                    if (delta > 0) {
-                        explanation += 'Δ > 0，方程有两个不同的实根。';
-                    } else if (delta === 0) {
-                        explanation += 'Δ = 0，方程有一个重根。';
-                    } else {
-                        explanation += 'Δ < 0，方程有两个共轭复根。';
-                    }
-                    return explanation;
+            });
+            
+            state.socket.on('auth_error', (data) => {
+                console.error('[WebSocket] Auth error:', data);
+            });
+            
+            state.socket.on('question', (data) => {
+                console.log('[WebSocket] Question received');
+                if (data.success && data.question) {
+                    handleQuestionData(data);
                 }
-                if (q.includes('真实根') || q.includes('正确答案') || q.includes('根是多少') || q.includes('解')) {
-                    if (currentQuestion.solution_type === 'real_equal') {
-                        return `当前方程的根是 x = ${currentQuestion.x1}（重根）。`;
-                    } else if (currentQuestion.solution_type === 'real_distinct') {
-                        return `当前方程的两个根是 x₁ = ${currentQuestion.x1}，x₂ = ${currentQuestion.x2}。`;
-                    } else {
-                        return '当前方程没有实根，只有复数根。';
-                    }
+            });
+            
+            state.socket.on('question_error', (data) => {
+                console.error('[WebSocket] Question error:', data);
+                showMessage(data.message || '加载题目失败');
+            });
+            
+            state.socket.on('answer_result', (data) => {
+                console.log('[WebSocket] Answer result:', data);
+                handleAnswerResult(data);
+            });
+            
+            state.socket.on('submit_error', (data) => {
+                console.error('[WebSocket] Submit error:', data);
+                showMessage(data.message || '提交失败');
+            });
+            
+            state.socket.on('voice_parsed', (data) => {
+                console.log('[WebSocket] Voice parsed:', data);
+                handleVoiceParsed(data);
+            });
+            
+            state.socket.on('ai_response', (data) => {
+                console.log('[WebSocket] AI response:', data);
+                handleAIResponse(data);
+            });
+            
+            state.socket.on('stats', (data) => {
+                console.log('[WebSocket] Stats received');
+                handleStatsData(data);
+            });
+            
+            state.socket.on('stats_error', (data) => {
+                console.error('[WebSocket] Stats error:', data);
+            });
+            
+            state.socket.on('optimal_view', (data) => {
+                console.log('[WebSocket] Optimal view received');
+                if (data.success) {
+                    updateGraphView(data);
                 }
+            });
+            
+            state.socket.on('drag_updated', (data) => {
+                console.log('[WebSocket] Drag updated:', data);
+                if (data.success) {
+                    handleDragUpdate(data);
+                }
+            });
+            
+            state.socket.on('pong', (data) => {
+                console.log('[WebSocket] Heartbeat response');
+            });
+        },
+        
+        updateConnectionStatus(status) {
+            if (!elements.connectionDot || !elements.connectionText) return;
+            
+            elements.connectionDot.className = 'connection-dot';
+            elements.connectionDot.classList.add(status);
+            
+            const statusText = {
+                'connecting': '连接中...',
+                'connected': '已连接',
+                'disconnected': '已断开',
+                'reconnecting': '重连中...'
+            };
+            
+            elements.connectionText.textContent = statusText[status] || status;
+        },
+        
+        authenticate() {
+            if (!state.socket || !state.userId) return;
+            
+            console.log('[WebSocket] Authenticating as:', state.userId);
+            state.socket.emit('authenticate', { user_id: state.userId });
+        },
+        
+        startHeartbeat() {
+            this.stopHeartbeat();
+            
+            state.heartbeatTimer = setInterval(() => {
+                if (state.socket && state.socket.connected) {
+                    console.log('[WebSocket] Sending heartbeat');
+                    state.socket.emit('ping');
+                }
+            }, CONFIG.HEARTBEAT_INTERVAL);
+        },
+        
+        stopHeartbeat() {
+            if (state.heartbeatTimer) {
+                clearInterval(state.heartbeatTimer);
+                state.heartbeatTimer = null;
+            }
+        },
+        
+        scheduleReconnect() {
+            if (state.reconnectAttempts >= CONFIG.RECONNECT_ATTEMPTS) {
+                console.error('[WebSocket] Max reconnection attempts reached');
+                this.updateConnectionStatus('disconnected');
+                return;
             }
             
-            return '这是一个很好的问题！我是一个AI数学助教，可以回答关于一元二次方程的问题。你可以问我：\n\n• "判别式是什么？"\n• "为什么图像开口向上？"\n• "韦达定理是什么？"\n• "配方法怎么用？"';
+            state.reconnectAttempts++;
+            const delay = Math.min(state.reconnectDelay * Math.pow(1.5, state.reconnectAttempts - 1), CONFIG.RECONNECT_DELAY_MAX);
+            
+            console.log(`[WebSocket] Scheduling reconnect attempt ${state.reconnectAttempts} in ${delay}ms`);
+            this.updateConnectionStatus('reconnecting');
+            
+            setTimeout(() => {
+                if (!state.isSocketConnected) {
+                    this.connect();
+                }
+            }, delay);
+        },
+        
+        handleDisconnect() {
+            state.isSocketConnected = false;
+            this.stopHeartbeat();
+            this.updateConnectionStatus('disconnected');
+        },
+        
+        emit(event, data) {
+            if (state.socket && state.socket.connected) {
+                state.socket.emit(event, data);
+                return true;
+            } else {
+                console.log(`[WebSocket] Queueing event: ${event}`);
+                state.pendingRequests.push({ event, data });
+                return false;
+            }
+        },
+        
+        processPendingRequests() {
+            if (state.pendingRequests.length > 0) {
+                console.log(`[WebSocket] Processing ${state.pendingRequests.length} pending requests`);
+                state.pendingRequests.forEach(req => {
+                    this.emit(req.event, req.data);
+                });
+                state.pendingRequests = [];
+            }
+        },
+        
+        disconnect() {
+            if (state.socket) {
+                state.socket.disconnect();
+            }
         }
     };
 
@@ -302,10 +495,14 @@ const MathLabApp = (function() {
                 state.voiceRecognition = new SpeechRecognition();
                 
                 if (SpeechGrammarList) {
-                    const grammar = '#JSGF V1.0; grammar commands; public <command> = (提交 | 显示答案 | 下一题 | 上一题 | x1 | x2 | 放大 | 缩小 | 重置 | 为什么 | 什么是 | 解释);'
-                    const speechRecognitionList = new SpeechGrammarList();
-                    speechRecognitionList.addFromString(grammar, 1);
-                    state.voiceRecognition.grammars = speechRecognitionList;
+                    try {
+                        const grammar = '#JSGF V1.0; grammar commands; public <command> = (提交 | 显示答案 | 下一题 | 上一题 | x1 | x2 | 放大 | 缩小 | 重置 | 为什么 | 什么是 | 解释);'
+                        const speechRecognitionList = new SpeechGrammarList();
+                        speechRecognitionList.addFromString(grammar, 1);
+                        state.voiceRecognition.grammars = speechRecognitionList;
+                    } catch (e) {
+                        console.log('Speech grammar not fully supported');
+                    }
                 }
                 
                 state.voiceRecognition.continuous = false;
@@ -326,30 +523,34 @@ const MathLabApp = (function() {
                     const result = event.results[event.results.length - 1];
                     const transcript = result[0].transcript;
                     const isFinal = result.isFinal;
+                    const confidence = result[0].confidence;
                     
-                    if (state.currentListeningField) {
-                        this.handleFieldVoiceInput(transcript, isFinal);
-                    } else {
-                        this.handleCommandVoiceInput(transcript, isFinal);
+                    console.log('[Voice] Transcript:', transcript, 'Final:', isFinal);
+                    
+                    if (elements.voiceText) {
+                        elements.voiceText.textContent = transcript;
+                    }
+                    
+                    if (isFinal) {
+                        this.processTranscript(transcript, confidence);
                     }
                 };
                 
                 state.voiceRecognition.onerror = (event) => {
-                    console.error('语音识别错误:', event.error);
+                    console.error('[Voice] Recognition error:', event.error);
                     state.isListening = false;
                     this.updateUIListening(false);
                     
                     if (event.error === 'not-allowed') {
-                        this.speak('麦克风权限被拒绝，请允许访问麦克风');
+                        speak('麦克风权限被拒绝，请允许访问麦克风');
                     }
                 };
             }
             
             state.synthesisSupported = 'speechSynthesis' in window;
-            
             this.setupEventListeners();
         },
-
+        
         setupEventListeners() {
             if (elements.voiceBtnX1) {
                 elements.voiceBtnX1.addEventListener('click', () => {
@@ -366,34 +567,36 @@ const MathLabApp = (function() {
             if (elements.voiceCommandBtn) {
                 let isHolding = false;
                 
-                elements.voiceCommandBtn.addEventListener('mousedown', () => {
+                const startListening = () => {
                     isHolding = true;
                     this.startListening('command');
-                });
+                };
                 
-                elements.voiceCommandBtn.addEventListener('touchstart', (e) => {
-                    e.preventDefault();
-                    isHolding = true;
-                    this.startListening('command');
-                });
-                
-                const stopListeningOnRelease = () => {
+                const stopListening = () => {
                     if (isHolding && state.isListening) {
                         setTimeout(() => {
                             if (state.voiceRecognition) {
-                                state.voiceRecognition.stop();
+                                try {
+                                    state.voiceRecognition.stop();
+                                } catch (e) {}
                             }
                         }, 500);
                         isHolding = false;
                     }
                 };
                 
-                elements.voiceCommandBtn.addEventListener('mouseup', stopListeningOnRelease);
-                elements.voiceCommandBtn.addEventListener('mouseleave', stopListeningOnRelease);
-                elements.voiceCommandBtn.addEventListener('touchend', stopListeningOnRelease);
+                elements.voiceCommandBtn.addEventListener('mousedown', startListening);
+                elements.voiceCommandBtn.addEventListener('touchstart', (e) => {
+                    e.preventDefault();
+                    startListening();
+                });
+                
+                elements.voiceCommandBtn.addEventListener('mouseup', stopListening);
+                elements.voiceCommandBtn.addEventListener('mouseleave', stopListening);
+                elements.voiceCommandBtn.addEventListener('touchend', stopListening);
             }
         },
-
+        
         startListening(field) {
             if (!state.recognitionSupported) {
                 alert('您的浏览器不支持语音识别功能，请使用Chrome浏览器');
@@ -401,7 +604,9 @@ const MathLabApp = (function() {
             }
             
             if (state.isListening) {
-                state.voiceRecognition.stop();
+                try {
+                    state.voiceRecognition.stop();
+                } catch (e) {}
                 return;
             }
             
@@ -410,140 +615,26 @@ const MathLabApp = (function() {
             try {
                 state.voiceRecognition.start();
             } catch (e) {
-                console.error('语音识别启动失败:', e);
+                console.error('[Voice] Failed to start recognition:', e);
             }
         },
-
-        handleFieldVoiceInput(transcript, isFinal) {
-            if (elements.voiceText) {
-                elements.voiceText.textContent = transcript;
+        
+        processTranscript(transcript, confidence) {
+            if (state.socket && state.socket.connected) {
+                WebSocketManager.emit('voice_transcript', {
+                    user_id: state.userId,
+                    transcript: transcript,
+                    confidence: confidence
+                });
             }
             
-            if (isFinal) {
-                const value = VoiceParser.parseChineseNumber(transcript);
-                if (value !== null) {
-                    if (state.currentListeningField === 'x1' && elements.answerX1) {
-                        elements.answerX1.value = value;
-                        elements.answerX1.dispatchEvent(new Event('input'));
-                        this.speak(`x1已设置为 ${value}`);
-                    } else if (state.currentListeningField === 'x2' && elements.answerX2) {
-                        elements.answerX2.value = value;
-                        elements.answerX2.dispatchEvent(new Event('input'));
-                        this.speak(`x2已设置为 ${value}`);
-                    }
-                }
-            }
+            const parsed = VoiceParser.parse(transcript);
+            handleVoiceParsed({
+                transcript: transcript,
+                parsed: parsed
+            });
         },
-
-        handleCommandVoiceInput(transcript, isFinal) {
-            if (elements.voiceText) {
-                elements.voiceText.textContent = transcript;
-            }
-            
-            if (isFinal) {
-                const command = VoiceParser.parseCommand(transcript);
-                console.log('语音命令解析:', command);
-                
-                switch (command.type) {
-                    case 'submit':
-                        this.speak('正在提交答案');
-                        if (elements.submitBtn) elements.submitBtn.click();
-                        break;
-                        
-                    case 'reveal':
-                        this.speak('正在显示答案');
-                        if (elements.revealBtn) elements.revealBtn.click();
-                        break;
-                        
-                    case 'next':
-                        this.speak('下一题');
-                        if (elements.nextBtn) elements.nextBtn.click();
-                        break;
-                        
-                    case 'prev':
-                        this.speak('上一题');
-                        if (elements.prevBtn) elements.prevBtn.click();
-                        break;
-                        
-                    case 'stats':
-                        this.speak('查看统计数据');
-                        if (elements.statsBtn) elements.statsBtn.click();
-                        break;
-                        
-                    case 'zoom_in':
-                        this.speak('放大视图');
-                        if (elements.zoomInBtn) elements.zoomInBtn.click();
-                        break;
-                        
-                    case 'zoom_out':
-                        this.speak('缩小视图');
-                        if (elements.zoomOutBtn) elements.zoomOutBtn.click();
-                        break;
-                        
-                    case 'reset_view':
-                        this.speak('重置视图');
-                        if (elements.resetViewBtn) elements.resetViewBtn.click();
-                        break;
-                        
-                    case 'set_roots':
-                        if (command.x1 !== null && elements.answerX1) {
-                            elements.answerX1.value = command.x1;
-                            elements.answerX1.dispatchEvent(new Event('input'));
-                            this.speak(`x1设置为 ${command.x1}`);
-                        }
-                        if (command.x2 !== null && elements.answerX2) {
-                            elements.answerX2.value = command.x2;
-                            elements.answerX2.dispatchEvent(new Event('input'));
-                            if (command.x1 === null) {
-                                this.speak(`x2设置为 ${command.x2}`);
-                            }
-                        }
-                        break;
-                        
-                    case 'question':
-                        this.handleAIQuestion(command.text);
-                        break;
-                        
-                    default:
-                        this.speak(`我没听清楚，你说的是${transcript}吗？`);
-                }
-            }
-        },
-
-        handleAIQuestion(question) {
-            const answer = AIAssistant.answerQuestion(question, state.currentQuestion);
-            this.speak(answer);
-            this.showAIConversation(question, answer);
-        },
-
-        showAIConversation(question, answer) {
-            if (!elements.aiConversationCard || !elements.aiConversationBody) return;
-            
-            elements.aiConversationCard.classList.remove('hidden');
-            
-            const userMessage = document.createElement('div');
-            userMessage.className = 'ai-message ai-message-user animate-in';
-            userMessage.innerHTML = `
-                <div class="ai-avatar">👤</div>
-                <div class="ai-message-content">
-                    <p>${question}</p>
-                </div>
-            `;
-            
-            const assistantMessage = document.createElement('div');
-            assistantMessage.className = 'ai-message ai-message-assistant animate-in';
-            assistantMessage.innerHTML = `
-                <div class="ai-avatar">🤖</div>
-                <div class="ai-message-content">
-                    <p>${answer.replace(/\n/g, '<br>')}</p>
-                </div>
-            `;
-            
-            elements.aiConversationBody.appendChild(userMessage);
-            elements.aiConversationBody.appendChild(assistantMessage);
-            elements.aiConversationBody.scrollTop = elements.aiConversationBody.scrollHeight;
-        },
-
+        
         updateUIListening(isListening) {
             if (elements.voiceStatus) {
                 if (isListening) {
@@ -580,29 +671,29 @@ const MathLabApp = (function() {
                     elements.voiceCommandStatus.classList.remove('listening');
                 }
             }
-        },
-
-        speak(text) {
-            if (!state.synthesisSupported) return;
-            
-            window.speechSynthesis.cancel();
-            
-            const utterance = new SpeechSynthesisUtterance(text);
-            utterance.lang = 'zh-CN';
-            utterance.rate = 1.0;
-            utterance.pitch = 1.0;
-            
-            const voices = window.speechSynthesis.getVoices();
-            const chineseVoice = voices.find(voice => 
-                voice.lang.includes('zh') || voice.lang.includes('CN')
-            );
-            if (chineseVoice) {
-                utterance.voice = chineseVoice;
-            }
-            
-            window.speechSynthesis.speak(utterance);
         }
     };
+
+    function speak(text) {
+        if (!state.synthesisSupported) return;
+        
+        window.speechSynthesis.cancel();
+        
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'zh-CN';
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
+        
+        const voices = window.speechSynthesis.getVoices();
+        const chineseVoice = voices.find(voice => 
+            voice.lang.includes('zh') || voice.lang.includes('CN')
+        );
+        if (chineseVoice) {
+            utterance.voice = chineseVoice;
+        }
+        
+        window.speechSynthesis.speak(utterance);
+    }
 
     function waitForMathJax() {
         return new Promise((resolve) => {
@@ -650,9 +741,17 @@ const MathLabApp = (function() {
         loadStateFromStorage();
         setupEventListeners();
         
+        if (CONFIG.USE_CANVAS_ENGINE) {
+            initCanvasEngine();
+        }
+        
         waitForMathJax().then(() => {
+            WebSocketManager.init();
+            
             initializeUser().then(() => {
-                loadQuestion(state.questionIndex);
+                if (state.socket && state.socket.connected) {
+                    WebSocketManager.authenticate();
+                }
             });
         });
         
@@ -665,6 +764,115 @@ const MathLabApp = (function() {
                 }
             });
         }
+    }
+
+    function initCanvasEngine() {
+        const canvas = document.getElementById('function-graph');
+        if (!canvas || typeof CanvasEngine === 'undefined') {
+            console.warn('CanvasEngine not available, falling back to Chart.js');
+            CONFIG.USE_CANVAS_ENGINE = false;
+            return;
+        }
+
+        console.log('[CanvasEngine] Initializing...');
+        state.canvasEngine = CanvasEngine;
+        state.canvasEngine.init(canvas);
+
+        state.canvasEngine.setCallback('onCoefficientsChange', function(coeffs) {
+            if (state.currentQuestion) {
+                state.currentQuestion.a = coeffs.a;
+                state.currentQuestion.b = coeffs.b;
+                state.currentQuestion.c = coeffs.c;
+
+                if (elements.coefficients) {
+                    elements.coefficients.textContent = `a=${coeffs.a.toFixed(2)}, b=${coeffs.b.toFixed(2)}, c=${coeffs.c.toFixed(2)}`;
+                }
+
+                const discriminant = coeffs.b * coeffs.b - 4 * coeffs.a * coeffs.c;
+                if (elements.discriminantValue) {
+                    let deltaText = `Δ = ${discriminant.toFixed(2)}`;
+                    if (discriminant > 0) {
+                        deltaText += ' (两个实根)';
+                    } else if (Math.abs(discriminant) < 0.0001) {
+                        deltaText += ' (一个重根)';
+                    } else {
+                        deltaText += ' (复数根)';
+                    }
+                    elements.discriminantValue.textContent = deltaText;
+                }
+
+                updateEquationLatex(coeffs.a, coeffs.b, coeffs.c);
+
+                if (state.socket && state.socket.connected) {
+                    WebSocketManager.emit('drag_update', {
+                        user_id: state.userId,
+                        a: coeffs.a,
+                        b: coeffs.b,
+                        c: coeffs.c
+                    });
+                }
+            }
+        });
+
+        state.canvasEngine.setCallback('onUserRootsChange', function(roots) {
+            if (elements.answerX1 && roots[0] !== null) {
+                elements.answerX1.value = roots[0].toFixed(2);
+            }
+            if (elements.answerX2 && roots[1] !== null) {
+                elements.answerX2.value = roots[1].toFixed(2);
+            }
+        });
+
+        state.canvasEngine.setCallback('onDragStart', function(target) {
+            console.log('[CanvasEngine] Drag started:', target.type);
+        });
+
+        state.canvasEngine.setCallback('onDragEnd', function() {
+            console.log('[CanvasEngine] Drag ended');
+        });
+
+        console.log('[CanvasEngine] Initialized successfully');
+    }
+
+    function updateEquationLatex(a, b, c) {
+        if (!elements.mathEquation) return;
+
+        let latex = '';
+        
+        if (Math.abs(a - 1) < 0.0001) {
+            latex += 'x^2';
+        } else if (Math.abs(a + 1) < 0.0001) {
+            latex += '-x^2';
+        } else {
+            latex += `${a.toFixed(1)}x^2`;
+        }
+
+        if (Math.abs(b) > 0.0001) {
+            if (b > 0) {
+                latex += ' + ';
+            } else {
+                latex += ' - ';
+            }
+            
+            if (Math.abs(Math.abs(b) - 1) < 0.0001) {
+                latex += 'x';
+            } else {
+                latex += `${Math.abs(b).toFixed(1)}x`;
+            }
+        }
+
+        if (Math.abs(c) > 0.0001) {
+            if (c > 0) {
+                latex += ' + ';
+            } else {
+                latex += ' - ';
+            }
+            latex += `${Math.abs(c).toFixed(1)}`;
+        }
+
+        latex += ' = 0';
+
+        renderMathWithMathJax(elements.mathEquation, latex);
     }
 
     function loadStateFromStorage() {
@@ -766,17 +974,26 @@ const MathLabApp = (function() {
         }
     }
 
-    async function loadQuestion(questionIndex) {
+    function loadQuestion(questionIndex) {
         showLoading(true);
         hideResult();
         clearInputs();
         
+        if (state.socket && state.socket.connected) {
+            WebSocketManager.emit('get_question', {
+                user_id: state.userId,
+                question_index: questionIndex
+            });
+        } else {
+            fetchQuestionHTTP(questionIndex);
+        }
+    }
+
+    async function fetchQuestionHTTP(questionIndex) {
         try {
             const response = await fetch('/api/get_question', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     user_id: state.userId,
                     question_index: questionIndex
@@ -787,22 +1004,7 @@ const MathLabApp = (function() {
             showLoading(false);
 
             if (data.success) {
-                state.currentQuestion = data.question;
-                state.startTime = data.start_time;
-                
-                console.log('加载题目:', {
-                    equation_latex: data.question.equation_latex,
-                    real_roots: data.question.real_roots,
-                    a: data.question.a,
-                    b: data.question.b,
-                    c: data.question.c
-                });
-                
-                updateQuestionDisplay(data.question);
-                updateQuestionCounter();
-                updateNavigationButtons();
-                renderGraph(data.question);
-                startTimer();
+                handleQuestionData(data);
             } else {
                 showMessage(data.message || '加载题目失败');
             }
@@ -811,6 +1013,30 @@ const MathLabApp = (function() {
             console.error('Error loading question:', error);
             showMessage('网络错误，请重试');
         }
+    }
+
+    function handleQuestionData(data) {
+        state.currentQuestion = data.question;
+        state.startTime = data.start_time;
+        
+        console.log('Question loaded:', {
+            equation_latex: data.question.equation_latex,
+            real_roots: data.question.real_roots,
+            optimal_view: data.question.optimal_view
+        });
+        
+        updateQuestionDisplay(data.question);
+        updateQuestionCounter();
+        updateNavigationButtons();
+        
+        if (data.question.optimal_view) {
+            renderGraphWithOptimalView(data.question);
+        } else {
+            renderGraph(data.question);
+        }
+        
+        startTimer();
+        showLoading(false);
     }
 
     function updateQuestionDisplay(question) {
@@ -853,79 +1079,12 @@ const MathLabApp = (function() {
         }
     }
 
-    function showResult(data, userAnswers) {
-        if (!elements.resultCard) return;
-
-        elements.resultCard.classList.remove('hidden');
-        elements.resultCard.classList.add('animate-in');
-
-        let headerClass = 'incorrect';
-        let icon = '✗';
-        let title = '答案错误';
-
-        if (data.is_correct) {
-            headerClass = 'correct';
-            icon = '✓';
-            title = '答案正确';
-            VoiceModule.speak('答案正确！太棒了！');
-        } else if (data.partial_correct) {
-            headerClass = 'partial';
-            icon = '◐';
-            title = '部分正确';
-            VoiceModule.speak('部分正确，继续加油！');
-        } else {
-            VoiceModule.speak('答案错误，再试试看吧！');
-        }
-
-        if (elements.resultHeader) {
-            elements.resultHeader.className = 'result-header ' + headerClass;
-        }
-        if (elements.resultIcon) elements.resultIcon.textContent = icon;
-        if (elements.resultTitle) elements.resultTitle.textContent = title;
-
-        if (elements.userAnswerDisplay) {
-            const ua = [];
-            if (userAnswers.x1 !== null && userAnswers.x1 !== undefined) ua.push(`x₁ ≈ ${userAnswers.x1}`);
-            if (userAnswers.x2 !== null && userAnswers.x2 !== undefined) ua.push(`x₂ ≈ ${userAnswers.x2}`);
-            elements.userAnswerDisplay.textContent = ua.length ? ua.join(', ') : '未作答';
-        }
-
-        if (elements.correctAnswerDisplay && state.currentQuestion) {
-            const q = state.currentQuestion;
-            if (q.solution_type === 'real_equal') {
-                elements.correctAnswerDisplay.textContent = `x = ${q.x1}`;
-            } else if (q.solution_type === 'complex') {
-                elements.correctAnswerDisplay.textContent = q.solution_text;
-            } else {
-                elements.correctAnswerDisplay.textContent = `x₁ = ${q.x1}, x₂ = ${q.x2}`;
-            }
-        }
-
-        if (elements.errorAnalysis) {
-            let errorText = data.message;
-            if (data.error_x1 !== null || data.error_x2 !== null) {
-                const errors = [];
-                if (data.error_x1 !== null) errors.push(`误差₁: ${data.error_x1.toFixed(2)}`);
-                if (data.error_x2 !== null) errors.push(`误差₂: ${data.error_x2.toFixed(2)}`);
-                if (errors.length) {
-                    errorText += ` (${errors.join(', ')})`;
-                }
-            }
-            elements.errorAnalysis.textContent = errorText;
-        }
-
-        if (elements.visualHint) {
-            elements.visualHint.classList.remove('hidden');
-        }
-
-        updateChartWithResults(data, userAnswers);
-    }
-
-    function calculateParabolaY(a, b, c, x) {
-        return a * x * x + b * x + c;
-    }
-
     function renderGraph(question) {
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            renderGraphWithCanvasEngine(question);
+            return;
+        }
+
         const ctx = document.getElementById('function-graph');
         if (!ctx) return;
 
@@ -948,7 +1107,7 @@ const MathLabApp = (function() {
         const step = (state.xMax - state.xMin) / 200;
 
         for (let x = state.xMin; x <= state.xMax; x += step) {
-            const y = calculateParabolaY(a, b, c, x);
+            const y = a * x * x + b * x + c;
             xPoints.push(x);
             yPoints.push(y);
         }
@@ -957,6 +1116,79 @@ const MathLabApp = (function() {
         state.yMin = Math.min(...allY) - 5;
         state.yMax = Math.max(...allY) + 5;
 
+        createChart(a, b, c, xPoints, yPoints, realRoots);
+    }
+
+    function renderGraphWithCanvasEngine(question) {
+        if (!state.canvasEngine) return;
+
+        const a = question.a;
+        const b = question.b;
+        const c = question.c;
+        const realRoots = question.real_roots || [];
+
+        state.canvasEngine.setCoefficients(a, b, c);
+        state.canvasEngine.setRealRoots(realRoots);
+
+        if (question.optimal_view) {
+            state.canvasEngine.setView(
+                question.optimal_view.x_min,
+                question.optimal_view.x_max,
+                question.optimal_view.y_min,
+                question.optimal_view.y_max
+            );
+        } else {
+            state.canvasEngine.recalculateOptimalView();
+        }
+
+        const userRoots = [
+            elements.answerX1?.value ? parseFloat(elements.answerX1.value) : null,
+            elements.answerX2?.value ? parseFloat(elements.answerX2.value) : null
+        ];
+        state.canvasEngine.setUserRoots(userRoots);
+
+        state.canvasEngine.render();
+    }
+
+    function renderGraphWithOptimalView(question) {
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            renderGraphWithCanvasEngine(question);
+            return;
+        }
+
+        const ctx = document.getElementById('function-graph');
+        if (!ctx) return;
+
+        const a = question.a;
+        const b = question.b;
+        const c = question.c;
+        const realRoots = question.real_roots || [];
+        
+        const optimalView = question.optimal_view;
+        state.xMin = optimalView.x_min;
+        state.xMax = optimalView.x_max;
+        state.yMin = optimalView.y_min;
+        state.yMax = optimalView.y_max;
+
+        let xPoints, yPoints;
+        if (question.graph_points && question.graph_points.length > 0) {
+            xPoints = question.graph_points.map(p => p.x);
+            yPoints = question.graph_points.map(p => p.y);
+        } else {
+            xPoints = [];
+            yPoints = [];
+            const step = (state.xMax - state.xMin) / 200;
+            for (let x = state.xMin; x <= state.xMax; x += step) {
+                const y = a * x * x + b * x + c;
+                xPoints.push(x);
+                yPoints.push(y);
+            }
+        }
+
+        createChart(a, b, c, xPoints, yPoints, realRoots);
+    }
+
+    function createChart(a, b, c, xPoints, yPoints, realRoots) {
         const datasets = [
             {
                 label: `抛物线 y = ${a}x² + ${b > 0 ? '+' : ''}${b}x + ${c > 0 ? '+' : ''}${c}`,
@@ -971,7 +1203,7 @@ const MathLabApp = (function() {
             }
         ];
 
-        if (realRoots.length > 0) {
+        if (realRoots && realRoots.length > 0) {
             const rootPoints = realRoots.map(r => ({ x: r, y: 0 }));
             
             datasets.push({
@@ -992,6 +1224,7 @@ const MathLabApp = (function() {
             state.chart.destroy();
         }
 
+        const ctx = document.getElementById('function-graph');
         state.chart = new Chart(ctx, {
             type: 'scatter',
             data: { datasets },
@@ -1007,9 +1240,7 @@ const MathLabApp = (function() {
                     intersect: false
                 },
                 plugins: {
-                    legend: {
-                        display: false
-                    },
+                    legend: { display: false },
                     tooltip: {
                         backgroundColor: 'rgba(30, 41, 59, 0.95)',
                         titleColor: '#f8fafc',
@@ -1062,7 +1293,45 @@ const MathLabApp = (function() {
         });
     }
 
+    function updateGraphView(data) {
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            if (data.optimal_view) {
+                state.canvasEngine.setView(
+                    data.optimal_view.x_min,
+                    data.optimal_view.x_max,
+                    data.optimal_view.y_min,
+                    data.optimal_view.y_max
+                );
+            }
+            state.canvasEngine.render();
+            return;
+        }
+
+        if (!state.chart || !state.currentQuestion) return;
+        
+        if (data.optimal_view) {
+            state.chart.options.scales.x.min = data.optimal_view.x_min;
+            state.chart.options.scales.x.max = data.optimal_view.x_max;
+            state.chart.options.scales.y.min = data.optimal_view.y_min;
+            state.chart.options.scales.y.max = data.optimal_view.y_max;
+        }
+        
+        if (data.graph_points) {
+            state.chart.data.datasets[0].data = data.graph_points;
+        }
+        
+        state.chart.update('active');
+    }
+
     function updateUserMarkersRealTime() {
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            const x1 = elements.answerX1?.value ? parseFloat(elements.answerX1.value) : null;
+            const x2 = elements.answerX2?.value ? parseFloat(elements.answerX2.value) : null;
+            state.canvasEngine.setUserRoots([x1, x2]);
+            state.canvasEngine.render();
+            return;
+        }
+
         if (!state.chart || !state.currentQuestion) return;
 
         const x1 = parseFloat(elements.answerX1?.value);
@@ -1099,9 +1368,7 @@ const MathLabApp = (function() {
                 showLine: false,
                 pointStyle: 'triangle',
                 order: 2,
-                animation: {
-                    duration: 200
-                }
+                animation: { duration: 200 }
             };
 
             if (userDatasetIndex >= 0) {
@@ -1117,11 +1384,15 @@ const MathLabApp = (function() {
     }
 
     function updateChartWithResults(result, userAnswers) {
-        if (!state.chart || !state.currentQuestion) return;
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            const x1 = userAnswers.x1 !== null ? userAnswers.x1 : null;
+            const x2 = userAnswers.x2 !== null ? userAnswers.x2 : null;
+            state.canvasEngine.setUserRoots([x1, x2]);
+            state.canvasEngine.render();
+            return;
+        }
 
-        const a = state.currentQuestion.a;
-        const b = state.currentQuestion.b;
-        const c = state.currentQuestion.c;
+        if (!state.chart || !state.currentQuestion) return;
 
         let errorDatasetIndex = -1;
         state.chart.data.datasets.forEach((ds, idx) => {
@@ -1190,6 +1461,28 @@ const MathLabApp = (function() {
     }
 
     function adjustZoom(delta) {
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            const canvasState = state.canvasEngine.getState();
+            const centerX = (canvasState.xMin + canvasState.xMax) / 2;
+            const centerY = (canvasState.yMin + canvasState.yMax) / 2;
+            const xRange = (canvasState.xMax - canvasState.xMin);
+            const yRange = (canvasState.yMax - canvasState.yMin);
+            
+            const factor = delta > 0 ? 0.8 : 1.2;
+            const newXRange = xRange * factor;
+            const newYRange = yRange * factor;
+            
+            state.canvasEngine.setView(
+                centerX - newXRange / 2,
+                centerX + newXRange / 2,
+                centerY - newYRange / 2,
+                centerY + newYRange / 2
+            );
+            state.canvasEngine.render();
+            speak(delta > 0 ? '放大视图' : '缩小视图');
+            return;
+        }
+
         if (!state.chart) return;
         
         state.zoomLevel = Math.max(0.5, Math.min(5, state.zoomLevel + delta));
@@ -1205,47 +1498,32 @@ const MathLabApp = (function() {
         state.chart.options.scales.y.max = centerY + yRange / 2;
         
         state.chart.update('active');
-        VoiceModule.speak(delta > 0 ? '放大视图' : '缩小视图');
+        speak(delta > 0 ? '放大视图' : '缩小视图');
     }
 
     function resetView() {
+        if (CONFIG.USE_CANVAS_ENGINE && state.canvasEngine) {
+            state.canvasEngine.recalculateOptimalView();
+            state.canvasEngine.render();
+            speak('视图已重置');
+            return;
+        }
+
         if (!state.chart || !state.currentQuestion) return;
         
-        const realRoots = state.currentQuestion.real_roots || [];
-        let baseRange = 5;
-        
-        if (realRoots.length > 0) {
-            baseRange = Math.max(...realRoots.map(Math.abs), 5);
+        if (state.socket && state.socket.connected) {
+            WebSocketManager.emit('calculate_optimal_view', {
+                a: state.currentQuestion.a,
+                b: state.currentQuestion.b,
+                c: state.currentQuestion.c
+            });
         }
         
-        state.xMin = -baseRange - 3;
-        state.xMax = baseRange + 3;
-        state.zoomLevel = 1;
-        
-        const a = state.currentQuestion.a;
-        const b = state.currentQuestion.b;
-        const c = state.currentQuestion.c;
-        
-        const yValues = [];
-        const step = (state.xMax - state.xMin) / 100;
-        for (let x = state.xMin; x <= state.xMax; x += step) {
-            yValues.push(a * x * x + b * x + c);
-        }
-        
-        const allY = yValues.concat([0]);
-        state.yMin = Math.min(...allY) - 5;
-        state.yMax = Math.max(...allY) + 5;
-        
-        state.chart.options.scales.x.min = state.xMin;
-        state.chart.options.scales.x.max = state.xMax;
-        state.chart.options.scales.y.min = state.yMin;
-        state.chart.options.scales.y.max = state.yMax;
-        
-        state.chart.update('active');
-        VoiceModule.speak('视图已重置');
+        renderGraph(state.currentQuestion);
+        speak('视图已重置');
     }
 
-    async function submitAnswer() {
+    function submitAnswer() {
         if (!state.currentQuestion) return;
 
         stopTimer();
@@ -1255,12 +1533,24 @@ const MathLabApp = (function() {
 
         showLoading(true);
 
+        if (state.socket && state.socket.connected) {
+            WebSocketManager.emit('submit_answer', {
+                user_id: state.userId,
+                question_index: state.questionIndex,
+                answer_x1: answerX1,
+                answer_x2: answerX2,
+                start_time: state.startTime
+            });
+        } else {
+            submitAnswerHTTP(answerX1, answerX2);
+        }
+    }
+
+    async function submitAnswerHTTP(answerX1, answerX2) {
         try {
             const response = await fetch('/api/submit_answer', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     user_id: state.userId,
                     question_index: state.questionIndex,
@@ -1274,11 +1564,7 @@ const MathLabApp = (function() {
             showLoading(false);
 
             if (data.success) {
-                const userAnswers = {
-                    x1: answerX1 ? parseFloat(answerX1) : null,
-                    x2: answerX2 ? parseFloat(answerX2) : null
-                };
-                showResult(data, userAnswers);
+                handleAnswerResult(data);
             } else {
                 showMessage(data.message || '提交失败');
             }
@@ -1287,6 +1573,82 @@ const MathLabApp = (function() {
             console.error('Error submitting answer:', error);
             showMessage('网络错误，请重试');
         }
+    }
+
+    function handleAnswerResult(data) {
+        const userAnswers = {
+            x1: elements.answerX1?.value ? parseFloat(elements.answerX1.value) : null,
+            x2: elements.answerX2?.value ? parseFloat(elements.answerX2.value) : null
+        };
+        showResult(data, userAnswers);
+    }
+
+    function showResult(data, userAnswers) {
+        if (!elements.resultCard) return;
+
+        elements.resultCard.classList.remove('hidden');
+        elements.resultCard.classList.add('animate-in');
+
+        let headerClass = 'incorrect';
+        let icon = '✗';
+        let title = '答案错误';
+
+        if (data.is_correct) {
+            headerClass = 'correct';
+            icon = '✓';
+            title = '答案正确';
+            speak('答案正确！太棒了！');
+        } else if (data.partial_correct) {
+            headerClass = 'partial';
+            icon = '◐';
+            title = '部分正确';
+            speak('部分正确，继续加油！');
+        } else {
+            speak('答案错误，再试试看吧！');
+        }
+
+        if (elements.resultHeader) {
+            elements.resultHeader.className = 'result-header ' + headerClass;
+        }
+        if (elements.resultIcon) elements.resultIcon.textContent = icon;
+        if (elements.resultTitle) elements.resultTitle.textContent = title;
+
+        if (elements.userAnswerDisplay) {
+            const ua = [];
+            if (userAnswers.x1 !== null && userAnswers.x1 !== undefined) ua.push(`x₁ ≈ ${userAnswers.x1}`);
+            if (userAnswers.x2 !== null && userAnswers.x2 !== undefined) ua.push(`x₂ ≈ ${userAnswers.x2}`);
+            elements.userAnswerDisplay.textContent = ua.length ? ua.join(', ') : '未作答';
+        }
+
+        if (elements.correctAnswerDisplay && state.currentQuestion) {
+            const q = state.currentQuestion;
+            if (q.solution_type === 'real_equal') {
+                elements.correctAnswerDisplay.textContent = `x = ${q.x1}`;
+            } else if (q.solution_type === 'complex') {
+                elements.correctAnswerDisplay.textContent = q.solution_text;
+            } else {
+                elements.correctAnswerDisplay.textContent = `x₁ = ${q.x1}, x₂ = ${q.x2}`;
+            }
+        }
+
+        if (elements.errorAnalysis) {
+            let errorText = data.message;
+            if (data.error_x1 !== null || data.error_x2 !== null) {
+                const errors = [];
+                if (data.error_x1 !== null) errors.push(`误差₁: ${data.error_x1.toFixed(2)}`);
+                if (data.error_x2 !== null) errors.push(`误差₂: ${data.error_x2.toFixed(2)}`);
+                if (errors.length) {
+                    errorText += ` (${errors.join(', ')})`;
+                }
+            }
+            elements.errorAnalysis.textContent = errorText;
+        }
+
+        if (elements.visualHint) {
+            elements.visualHint.classList.remove('hidden');
+        }
+
+        updateChartWithResults(data, userAnswers);
     }
 
     function revealAnswer() {
@@ -1305,6 +1667,8 @@ const MathLabApp = (function() {
         } else if (elements.answerX2) {
             elements.answerX2.value = '';
         }
+
+        updateUserMarkersRealTime();
 
         const fakeResult = {
             is_correct: true,
@@ -1326,7 +1690,12 @@ const MathLabApp = (function() {
         state.showStats = !state.showStats;
         
         if (state.showStats) {
-            await loadStats();
+            if (state.socket && state.socket.connected) {
+                WebSocketManager.emit('get_user_stats', { user_id: state.userId });
+            } else {
+                loadStatsHTTP();
+            }
+            
             if (elements.statsPanel) {
                 elements.statsPanel.classList.remove('hidden');
                 elements.statsPanel.classList.add('animate-in');
@@ -1338,46 +1707,217 @@ const MathLabApp = (function() {
         }
     }
 
-    async function loadStats() {
+    async function loadStatsHTTP() {
         try {
             const response = await fetch(`/api/user_stats?user_id=${encodeURIComponent(state.userId)}`);
             const data = await response.json();
-
-            if (data.success) {
-                if (elements.statTotal) elements.statTotal.textContent = data.total_attempts;
-                if (elements.statCorrect) elements.statCorrect.textContent = data.correct_attempts;
-                if (elements.statAccuracy) elements.statAccuracy.textContent = `${data.accuracy}%`;
-                if (elements.statAvgTime) elements.statAvgTime.textContent = `${data.avg_time_spent}s`;
-
-                if (elements.historyList && data.history) {
-                    let historyHtml = '';
-                    data.history.forEach(h => {
-                        let resultClass = 'incorrect';
-                        let resultText = '错误';
-                        if (h.is_correct) {
-                            resultClass = 'correct';
-                            resultText = '正确';
-                        } else if (h.partial_correct) {
-                            resultClass = 'partial';
-                            resultText = '部分正确';
-                        }
-
-                        historyHtml += `
-                            <div class="history-item ${resultClass}">
-                                <div class="history-question">题目 #${h.question_index + 1}: ${h.a}x² + ${h.b}x + ${h.c} = 0</div>
-                                <div class="history-detail">您的答案: x₁=${h.user_answer_x1 ?? '-'}, x₂=${h.user_answer_x2 ?? '-'}</div>
-                                <div class="history-detail">正确答案: x₁=${h.x1_correct}, x₂=${h.x2_correct}</div>
-                                <div class="history-detail">结果: ${resultText} | 用时: ${h.time_spent ?? '-'}s</div>
-                            </div>
-                        `;
-                    });
-
-                    elements.historyList.innerHTML = historyHtml || '<div style="color: var(--text-secondary); text-align: center; padding: 20px;">暂无答题记录</div>';
-                }
-            }
+            handleStatsData(data);
         } catch (error) {
             console.error('Error loading stats:', error);
         }
+    }
+
+    function handleStatsData(data) {
+        if (!data.success) return;
+        
+        if (elements.statTotal) elements.statTotal.textContent = data.total_attempts;
+        if (elements.statCorrect) elements.statCorrect.textContent = data.correct_attempts;
+        if (elements.statAccuracy) elements.statAccuracy.textContent = `${data.accuracy}%`;
+        if (elements.statAvgTime) elements.statAvgTime.textContent = `${data.avg_time_spent}s`;
+
+        if (elements.historyList && data.history) {
+            let historyHtml = '';
+            data.history.forEach(h => {
+                let resultClass = 'incorrect';
+                let resultText = '错误';
+                if (h.is_correct) {
+                    resultClass = 'correct';
+                    resultText = '正确';
+                } else if (h.partial_correct) {
+                    resultClass = 'partial';
+                    resultText = '部分正确';
+                }
+
+                historyHtml += `
+                    <div class="history-item ${resultClass}">
+                        <div class="history-question">题目 #${h.question_index + 1}: ${h.a}x² + ${h.b}x + ${h.c} = 0</div>
+                        <div class="history-detail">您的答案: x₁=${h.user_answer_x1 ?? '-'}, x₂=${h.user_answer_x2 ?? '-'}</div>
+                        <div class="history-detail">正确答案: x₁=${h.x1_correct}, x₂=${h.x2_correct}</div>
+                        <div class="history-detail">结果: ${resultText} | 用时: ${h.time_spent ?? '-'}s</div>
+                    </div>
+                `;
+            });
+
+            elements.historyList.innerHTML = historyHtml || '<div style="color: var(--text-secondary); text-align: center; padding: 20px;">暂无答题记录</div>';
+        }
+    }
+
+    function handleVoiceParsed(data) {
+        const parsed = data.parsed;
+        if (!parsed) return;
+        
+        console.log('Voice command parsed:', parsed);
+        
+        switch (parsed.type) {
+            case 'set_root':
+                if (parsed.value !== null) {
+                    if (parsed.root_index === 0 && elements.answerX1) {
+                        elements.answerX1.value = parsed.value;
+                        elements.answerX1.dispatchEvent(new Event('input'));
+                        speak(`x1已设置为 ${parsed.value}`);
+                    } else if (parsed.root_index === 1 && elements.answerX2) {
+                        elements.answerX2.value = parsed.value;
+                        elements.answerX2.dispatchEvent(new Event('input'));
+                        speak(`x2已设置为 ${parsed.value}`);
+                    }
+                }
+                break;
+                
+            case 'set_roots':
+                if (parsed.roots && parsed.roots.length > 0) {
+                    if (elements.answerX1) {
+                        elements.answerX1.value = parsed.roots[0];
+                        elements.answerX1.dispatchEvent(new Event('input'));
+                    }
+                    if (parsed.roots.length > 1 && elements.answerX2) {
+                        elements.answerX2.value = parsed.roots[1];
+                        elements.answerX2.dispatchEvent(new Event('input'));
+                    }
+                }
+                break;
+                
+            case 'submit':
+                speak('正在提交答案');
+                if (elements.submitBtn) elements.submitBtn.click();
+                break;
+                
+            case 'reveal':
+                speak('正在显示答案');
+                if (elements.revealBtn) elements.revealBtn.click();
+                break;
+                
+            case 'next':
+                speak('下一题');
+                if (elements.nextBtn) elements.nextBtn.click();
+                break;
+                
+            case 'prev':
+                speak('上一题');
+                if (elements.prevBtn) elements.prevBtn.click();
+                break;
+                
+            case 'stats':
+                speak('查看统计数据');
+                if (elements.statsBtn) elements.statsBtn.click();
+                break;
+                
+            case 'zoom_in':
+                speak('放大视图');
+                if (elements.zoomInBtn) elements.zoomInBtn.click();
+                break;
+                
+            case 'zoom_out':
+                speak('缩小视图');
+                if (elements.zoomOutBtn) elements.zoomOutBtn.click();
+                break;
+                
+            case 'reset':
+                speak('重置视图');
+                if (elements.resetViewBtn) elements.resetViewBtn.click();
+                break;
+                
+            case 'question':
+                if (state.socket && state.socket.connected) {
+                    WebSocketManager.emit('ai_question', {
+                        user_id: state.userId,
+                        question: data.transcript || parsed.text,
+                        current_question: state.currentQuestion
+                    });
+                } else {
+                    const answer = getAIAnswer(data.transcript || parsed.text);
+                    showAIConversation(data.transcript || parsed.text, answer);
+                    speak(answer);
+                }
+                break;
+        }
+    }
+
+    function handleAIResponse(data) {
+        if (data.success) {
+            showAIConversation(data.question, data.answer);
+            speak(data.answer);
+        }
+    }
+
+    function getAIAnswer(question) {
+        const knowledge = {
+            '开口向上': '当一元二次方程的二次项系数 a > 0 时，抛物线开口向上。',
+            '开口向下': '当一元二次方程的二次项系数 a < 0 时，抛物线开口向下。',
+            '判别式': '判别式 Δ = b² - 4ac 决定了方程根的情况。',
+            '顶点': '抛物线的顶点坐标是 x = -b/(2a)。',
+            '韦达定理': '韦达定理：x₁ + x₂ = -b/a，x₁ × x₂ = c/a。'
+        };
+        
+        for (let key in knowledge) {
+            if (question.toLowerCase().includes(key.toLowerCase())) {
+                return knowledge[key];
+            }
+        }
+        
+        return '这是一个很好的问题！我是一个AI数学助教，可以回答关于一元二次方程的问题。';
+    }
+
+    function showAIConversation(question, answer) {
+        if (!elements.aiConversationBody) return;
+        
+        elements.aiConversationCard.classList.remove('hidden');
+        
+        const userMessage = document.createElement('div');
+        userMessage.className = 'ai-message ai-message-user animate-in';
+        userMessage.innerHTML = `
+            <div class="ai-avatar">👤</div>
+            <div class="ai-message-content">
+                <p>${question}</p>
+            </div>
+        `;
+        
+        const assistantMessage = document.createElement('div');
+        assistantMessage.className = 'ai-message ai-message-assistant animate-in';
+        assistantMessage.innerHTML = `
+            <div class="ai-avatar">🤖</div>
+            <div class="ai-message-content">
+                <p>${answer.replace(/\n/g, '<br>')}</p>
+            </div>
+        `;
+        
+        elements.aiConversationBody.appendChild(userMessage);
+        elements.aiConversationBody.appendChild(assistantMessage);
+        elements.aiConversationBody.scrollTop = elements.aiConversationBody.scrollHeight;
+    }
+
+    function handleDragUpdate(data) {
+        if (!state.chart) return;
+        
+        if (data.optimal_view) {
+            state.chart.options.scales.x.min = data.optimal_view.x_min;
+            state.chart.options.scales.x.max = data.optimal_view.x_max;
+            state.chart.options.scales.y.min = data.optimal_view.y_min;
+            state.chart.options.scales.y.max = data.optimal_view.y_max;
+        }
+        
+        if (data.graph_points) {
+            state.chart.data.datasets[0].data = data.graph_points;
+        }
+        
+        state.currentQuestion.a = data.a;
+        state.currentQuestion.b = data.b;
+        state.currentQuestion.c = data.c;
+        
+        if (elements.coefficients) {
+            elements.coefficients.textContent = `a=${data.a}, b=${data.b}, c=${data.c}`;
+        }
+        
+        state.chart.update('active');
     }
 
     function startTimer() {
@@ -1423,7 +1963,8 @@ const MathLabApp = (function() {
     return {
         init: init,
         renderMath: renderMathWithMathJax,
-        speak: (text) => VoiceModule.speak(text)
+        speak: speak,
+        socket: WebSocketManager
     };
 
 })();

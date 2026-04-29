@@ -7,6 +7,10 @@
     
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    
+    <script src="{{ url_for('static', filename='js/canvasEngine.js') }}"></script>
+    
     <script>
         window.MathJax = {
             tex: {
@@ -43,6 +47,10 @@
             <div class="status-bar">
                 <span id="user-id-display">访客ID: 生成中...</span>
                 <span id="question-counter">题目: 1 / ∞</span>
+                <span id="connection-status" class="connection-status">
+                    <span class="connection-dot" id="connection-dot"></span>
+                    <span id="connection-text">连接中...</span>
+                </span>
                 <span id="voice-status" class="voice-status hidden">
                     <span class="voice-indicator"></span>
                     <span id="voice-text">正在听...</span>
