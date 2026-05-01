@@ -192,6 +192,390 @@ class RecommendationLog(db.Model):
     shown_at = db.Column(db.DateTime, default=datetime.utcnow)
     dismissed_at = db.Column(db.DateTime, nullable=True)
 
+
+class LRUCache:
+    def __init__(self, max_size=1000):
+        self.max_size = max_size
+        self.cache = {}
+        self.access_order = []
+        self.lock = None
+        self._init_lock()
+    
+    def _init_lock(self):
+        try:
+            import threading
+            self.lock = threading.Lock()
+        except ImportError:
+            self.lock = None
+    
+    def _acquire(self):
+        if self.lock:
+            self.lock.acquire()
+    
+    def _release(self):
+        if self.lock:
+            self.lock.release()
+    
+    def get(self, key):
+        self._acquire()
+        try:
+            if key in self.cache:
+                self.access_order.remove(key)
+                self.access_order.append(key)
+                return self.cache[key]
+            return None
+        finally:
+            self._release()
+    
+    def put(self, key, value):
+        self._acquire()
+        try:
+            if key in self.cache:
+                self.access_order.remove(key)
+                self.cache[key] = value
+            else:
+                if len(self.cache) >= self.max_size:
+                    oldest_key = self.access_order.pop(0)
+                    del self.cache[oldest_key]
+                self.cache[key] = value
+            self.access_order.append(key)
+        finally:
+            self._release()
+    
+    def contains(self, key):
+        self._acquire()
+        try:
+            return key in self.cache
+        finally:
+            self._release()
+    
+    def clear(self):
+        self._acquire()
+        try:
+            self.cache.clear()
+            self.access_order.clear()
+        finally:
+            self._release()
+    
+    def size(self):
+        self._acquire()
+        try:
+            return len(self.cache)
+        finally:
+            self._release()
+    
+    def get_stats(self):
+        self._acquire()
+        try:
+            return {
+                'size': len(self.cache),
+                'max_size': self.max_size,
+                'keys': list(self.cache.keys())[:10]
+            }
+        finally:
+            self._release()
+
+
+class CoordinateService:
+    _instance = None
+    _initialized = False
+    
+    def __new__(cls, *args, **kwargs):
+        if not cls._instance:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+    
+    def __init__(self, cache_size=2000):
+        if self._initialized:
+            return
+        
+        self.view_cache = LRUCache(max_size=cache_size)
+        self._initialized = False
+        self.lock = None
+        self._init_lock()
+    
+    def _init_lock(self):
+        try:
+            import threading
+            self.lock = threading.Lock()
+        except ImportError:
+            self.lock = None
+    
+    def _acquire(self):
+        if self.lock:
+            self.lock.acquire()
+    
+    def _release(self):
+        if self.lock:
+            self.lock.release()
+    
+    def _generate_cache_key(self, a, b, c):
+        return f"coord_{a:.6f}_{b:.6f}_{c:.6f}"
+    
+    def calculate_optimal_view(self, a, b, c, use_cache=True):
+        cache_key = self._generate_cache_key(a, b, c)
+        
+        if use_cache:
+            cached = self.view_cache.get(cache_key)
+            if cached:
+                return cached
+        
+        self._acquire()
+        try:
+            adaptive_system = AdaptiveCoordinateSystem(a, b, c)
+            optimal_view = adaptive_system.calculate_optimal_view()
+            graph_points = adaptive_system.generate_parabola_points(
+                optimal_view['x_min'],
+                optimal_view['x_max']
+            )
+            
+            result = {
+                'optimal_view': optimal_view,
+                'graph_points': graph_points,
+                'cached': False,
+                'timestamp': time.time()
+            }
+            
+            self.view_cache.put(cache_key, {
+                'optimal_view': optimal_view,
+                'graph_points': graph_points,
+                'cached': True,
+                'timestamp': time.time()
+            })
+            
+            return result
+        finally:
+            self._release()
+    
+    def get_cached_view(self, a, b, c):
+        cache_key = self._generate_cache_key(a, b, c)
+        return self.view_cache.get(cache_key)
+    
+    def clear_cache(self):
+        self.view_cache.clear()
+    
+    def get_cache_stats(self):
+        return self.view_cache.get_stats()
+    
+    @classmethod
+    def get_instance(cls):
+        if not cls._instance:
+            cls._instance = cls()
+        return cls._instance
+
+
+class UserSessionContext:
+    def __init__(self, user_id, socket_id):
+        self.user_id = user_id
+        self.socket_id = socket_id
+        self.created_at = time.time()
+        self.last_active = time.time()
+        
+        self.bci_analyzer = BCIAnalyzer()
+        self.current_question_index = 0
+        self.current_question = None
+        self.current_coefficients = {'a': 1, 'b': 0, 'c': 0}
+        
+        self.interaction_history = []
+        self.question_history = []
+        
+        self.custom_data = {}
+    
+    def update_activity(self):
+        self.last_active = time.time()
+    
+    def set_current_question(self, question):
+        self.current_question = question
+        if question:
+            self.current_coefficients = {
+                'a': question.get('a', 1),
+                'b': question.get('b', 0),
+                'c': question.get('c', 0)
+            }
+            self.current_question_index = question.get('index', 0)
+    
+    def record_interaction(self, interaction_type, data=None):
+        self.interaction_history.append({
+            'type': interaction_type,
+            'data': data,
+            'timestamp': time.time()
+        })
+        
+        if len(self.interaction_history) > 1000:
+            self.interaction_history = self.interaction_history[-500:]
+    
+    def get_question_context(self):
+        return {
+            'question_index': self.current_question_index,
+            'coefficients': self.current_coefficients,
+            'question': self.current_question
+        }
+    
+    def get_duration(self):
+        return time.time() - self.created_at
+    
+    def get_idle_time(self):
+        return time.time() - self.last_active
+
+
+class SessionManager:
+    _instance = None
+    _initialized = False
+    
+    def __new__(cls, *args, **kwargs):
+        if not cls._instance:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+    
+    def __init__(self, max_sessions=10000, session_timeout=3600):
+        if self._initialized:
+            return
+        
+        self.max_sessions = max_sessions
+        self.session_timeout = session_timeout
+        
+        self.sessions_by_sid = {}
+        self.sessions_by_user_id = {}
+        self.room_users = defaultdict(set)
+        
+        self.lock = None
+        self._init_lock()
+        self._initialized = True
+    
+    def _init_lock(self):
+        try:
+            import threading
+            self.lock = threading.Lock()
+        except ImportError:
+            self.lock = None
+    
+    def _acquire(self):
+        if self.lock:
+            self.lock.acquire()
+    
+    def _release(self):
+        if self.lock:
+            self.lock.release()
+    
+    def create_session(self, user_id, socket_id):
+        self._acquire()
+        try:
+            session = UserSessionContext(user_id, socket_id)
+            self.sessions_by_sid[socket_id] = session
+            self.sessions_by_user_id[user_id] = session
+            
+            return session
+        finally:
+            self._release()
+    
+    def get_session_by_sid(self, socket_id):
+        self._acquire()
+        try:
+            session = self.sessions_by_sid.get(socket_id)
+            if session:
+                session.update_activity()
+            return session
+        finally:
+            self._release()
+    
+    def get_session_by_user_id(self, user_id):
+        self._acquire()
+        try:
+            session = self.sessions_by_user_id.get(user_id)
+            if session:
+                session.update_activity()
+            return session
+        finally:
+            self._release()
+    
+    def remove_session(self, socket_id):
+        self._acquire()
+        try:
+            session = self.sessions_by_sid.pop(socket_id, None)
+            if session:
+                if session.user_id in self.sessions_by_user_id:
+                    del self.sessions_by_user_id[session.user_id]
+                return session
+            return None
+        finally:
+            self._release()
+    
+    def update_session_socket(self, user_id, new_socket_id):
+        self._acquire()
+        try:
+            session = self.sessions_by_user_id.get(user_id)
+            if session:
+                if session.socket_id in self.sessions_by_sid:
+                    del self.sessions_by_sid[session.socket_id]
+                
+                session.socket_id = new_socket_id
+                self.sessions_by_sid[new_socket_id] = session
+                
+                return session
+            return None
+        finally:
+            self._release()
+    
+    def join_room(self, socket_id, room):
+        self._acquire()
+        try:
+            self.room_users[room].add(socket_id)
+        finally:
+            self._release()
+    
+    def leave_room(self, socket_id, room):
+        self._acquire()
+        try:
+            if room in self.room_users:
+                self.room_users[room].discard(socket_id)
+        finally:
+            self._release()
+    
+    def get_room_users(self, room):
+        self._acquire()
+        try:
+            return list(self.room_users.get(room, set()))
+        finally:
+            self._release()
+    
+    def get_stats(self):
+        self._acquire()
+        try:
+            return {
+                'total_sessions': len(self.sessions_by_sid),
+                'total_users': len(self.sessions_by_user_id),
+                'total_rooms': len(self.room_users)
+            }
+        finally:
+            self._release()
+    
+    def cleanup_timeout_sessions(self):
+        self._acquire()
+        try:
+            current_time = time.time()
+            timeout_sockets = []
+            
+            for socket_id, session in self.sessions_by_sid.items():
+                if current_time - session.last_active > self.session_timeout:
+                    timeout_sockets.append(socket_id)
+            
+            for socket_id in timeout_sockets:
+                self.remove_session(socket_id)
+            
+            return len(timeout_sockets)
+        finally:
+            self._release()
+    
+    @classmethod
+    def get_instance(cls):
+        if not cls._instance:
+            cls._instance = cls()
+        return cls._instance
+
+
+session_manager = SessionManager.get_instance()
+coordinate_service = CoordinateService.get_instance()
+
 connected_users = {}
 user_socket_map = {}
 room_users = defaultdict(set)
@@ -1578,6 +1962,8 @@ def handle_disconnect():
     socket_id = request.sid
     print(f"[WebSocket] Client disconnected: {socket_id}")
     
+    session = session_manager.remove_session(socket_id)
+    
     if socket_id in connected_users:
         user = connected_users.pop(socket_id)
         if user.user_id in user_socket_map:
@@ -1596,6 +1982,8 @@ def handle_authenticate(data):
         emit('auth_error', {'message': '用户ID不能为空'})
         return
     
+    session = session_manager.create_session(user_id, socket_id)
+    
     connected_user = ConnectedUser(user_id, socket_id)
     connected_users[socket_id] = connected_user
     user_socket_map[user_id] = socket_id
@@ -1610,12 +1998,17 @@ def handle_authenticate(data):
     db.session.commit()
     
     print(f"[WebSocket] User authenticated: {user_id} (socket: {socket_id})")
+    print(f"[SessionManager] Session created: user_id={user_id}, sid={socket_id}")
     
     emit('authenticated', {
         'success': True,
         'user_id': user_id,
         'message': '认证成功',
-        'current_question_index': user.current_question_index or 0
+        'current_question_index': user.current_question_index or 0,
+        'session_info': {
+            'created_at': session.created_at,
+            'is_new': True
+        }
     })
 
 @socketio.on('get_question')
@@ -1627,6 +2020,10 @@ def handle_get_question(data):
     if not user_id:
         emit('question_error', {'message': '用户ID不能为空'})
         return
+    
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
+        session = session_manager.create_session(user_id, socket_id)
     
     user = User.query.get(user_id)
     if not user:
@@ -1640,11 +2037,31 @@ def handle_get_question(data):
     
     question = generate_quadratic_equation(get_deterministic_seed(user_id, question_index))
     
+    a = question.get('a', 1)
+    b = question.get('b', 0)
+    c = question.get('c', 0)
+    
+    coord_result = coordinate_service.calculate_optimal_view(a, b, c, use_cache=True)
+    
+    question['optimal_view'] = coord_result['optimal_view']
+    question['graph_points'] = coord_result['graph_points']
+    question['view_cached'] = coord_result.get('cached', False)
+    
+    session.set_current_question(question)
+    session.current_question_index = question_index
+    
+    if coord_result.get('cached'):
+        print(f"[CoordinateService] Cache HIT: a={a}, b={b}, c={c}")
+    else:
+        print(f"[CoordinateService] Cache MISS: a={a}, b={b}, c={c}")
+    
     emit('question', {
         'success': True,
         'question': question,
         'question_index': question_index,
-        'start_time': time.time()
+        'start_time': time.time(),
+        'view_mode': coord_result['optimal_view'].get('mode', 'standard'),
+        'view_cached': coord_result.get('cached', False)
     })
 
 @socketio.on('submit_answer')
@@ -1847,17 +2264,20 @@ def handle_calculate_optimal_view(data):
     b = data.get('b', 0)
     c = data.get('c', 0)
     
-    adaptive_system = AdaptiveCoordinateSystem(a, b, c)
-    optimal_view = adaptive_system.calculate_optimal_view()
-    graph_points = adaptive_system.generate_parabola_points(
-        optimal_view['x_min'], 
-        optimal_view['x_max']
-    )
+    coord_result = coordinate_service.calculate_optimal_view(a, b, c, use_cache=True)
+    
+    is_cached = coord_result.get('cached', False)
+    if is_cached:
+        print(f"[CoordinateService] Cache HIT: a={a}, b={b}, c={c}")
+    else:
+        print(f"[CoordinateService] Cache MISS: a={a}, b={b}, c={c}")
     
     emit('optimal_view', {
         'success': True,
-        'optimal_view': optimal_view,
-        'graph_points': graph_points
+        'optimal_view': coord_result['optimal_view'],
+        'graph_points': coord_result['graph_points'],
+        'cached': is_cached,
+        'view_mode': coord_result['optimal_view'].get('mode', 'standard')
     })
 
 @socketio.on('drag_update')
@@ -1871,20 +2291,22 @@ def handle_drag_update(data):
     if None in [a, b, c]:
         return
     
-    adaptive_system = AdaptiveCoordinateSystem(a, b, c)
-    optimal_view = adaptive_system.calculate_optimal_view()
-    graph_points = adaptive_system.generate_parabola_points(
-        optimal_view['x_min'], 
-        optimal_view['x_max']
-    )
+    session = session_manager.get_session_by_sid(socket_id)
+    if session:
+        session.current_coefficients = {'a': a, 'b': b, 'c': c}
+        session.record_interaction('drag', {'a': a, 'b': b, 'c': c})
+    
+    coord_result = coordinate_service.calculate_optimal_view(a, b, c, use_cache=True)
     
     emit('drag_updated', {
         'success': True,
         'a': a,
         'b': b,
         'c': c,
-        'optimal_view': optimal_view,
-        'graph_points': graph_points
+        'optimal_view': coord_result['optimal_view'],
+        'graph_points': coord_result['graph_points'],
+        'cached': coord_result.get('cached', False),
+        'view_mode': coord_result['optimal_view'].get('mode', 'standard')
     }, broadcast=False)
 
 @socketio.on('ping')
@@ -1902,20 +2324,12 @@ def handle_ping():
 def handle_bci_data(data):
     socket_id = request.sid
     
-    if socket_id not in connected_users:
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
         return
     
-    user = connected_users[socket_id]
-    user_id = user.user_id
-    
-    if user_id not in user_bci_sessions:
-        user_bci_sessions[user_id] = {
-            'analyzer': BCIAnalyzer(),
-            'current_question': 0,
-            'session_start': time.time()
-        }
-    
-    analyzer = user_bci_sessions[user_id]['analyzer']
+    user_id = session.user_id
+    analyzer = session.bci_analyzer
     
     alpha = data.get('alpha', 0.5)
     beta = data.get('beta', 0.3)
@@ -1936,7 +2350,7 @@ def handle_bci_data(data):
     try:
         bci_record = BCIData(
             user_id=user_id,
-            question_index=user_bci_sessions[user_id]['current_question'],
+            question_index=session.current_question_index,
             attention_score=analysis['attention_score'],
             meditation_score=analysis['meditation_score'],
             alpha_power=alpha,
@@ -1954,9 +2368,17 @@ def handle_bci_data(data):
         print(f"[BCI] Error saving BCI data: {e}")
         db_session.rollback()
     
+    session.record_interaction('bci_data', {
+        'attention': analysis['attention_score'],
+        'confusion': analysis['confusion_score'],
+        'cognitive_state': analyzer.current_cognitive_state
+    })
+    
     emit('bci_analysis', {
         'success': True,
         'analysis': analysis,
+        'cognitive_state': analyzer.current_cognitive_state,
+        'session_duration': session.get_duration(),
         'timestamp': time.time()
     })
 
@@ -1964,20 +2386,11 @@ def handle_bci_data(data):
 def handle_interaction_record(data):
     socket_id = request.sid
     
-    if socket_id not in connected_users:
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
         return
     
-    user = connected_users[socket_id]
-    user_id = user.user_id
-    
-    if user_id not in user_bci_sessions:
-        user_bci_sessions[user_id] = {
-            'analyzer': BCIAnalyzer(),
-            'current_question': 0,
-            'session_start': time.time()
-        }
-    
-    analyzer = user_bci_sessions[user_id]['analyzer']
+    analyzer = session.bci_analyzer
     
     x = data.get('x', 0.0)
     y = data.get('y', 0.0)
@@ -1986,6 +2399,13 @@ def handle_interaction_record(data):
     target = data.get('target')
     
     key = analyzer.record_interaction(x, y, interaction_type, duration, target)
+    
+    session.record_interaction(interaction_type, {
+        'x': x,
+        'y': y,
+        'target': target,
+        'duration': duration
+    })
     
     emit('interaction_recorded', {
         'success': True,
@@ -1997,26 +2417,15 @@ def handle_interaction_record(data):
 def handle_get_cognitive_state(data):
     socket_id = request.sid
     
-    if socket_id not in connected_users:
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
         emit('cognitive_state', {
             'success': False,
             'message': '用户未认证'
         })
         return
     
-    user = connected_users[socket_id]
-    user_id = user.user_id
-    
-    if user_id not in user_bci_sessions:
-        emit('cognitive_state', {
-            'success': True,
-            'state': 'neutral',
-            'confidence': 0.5,
-            'message': '无BCI数据，使用默认状态'
-        })
-        return
-    
-    analyzer = user_bci_sessions[user_id]['analyzer']
+    analyzer = session.bci_analyzer
     
     emit('cognitive_state', {
         'success': True,
@@ -2024,75 +2433,60 @@ def handle_get_cognitive_state(data):
         'confidence': analyzer.state_confidence,
         'state_duration': time.time() - analyzer.state_start_time,
         'attention_history': analyzer.attention_history[-10:] if analyzer.attention_history else [],
-        'confusion_history': analyzer.confusion_history[-10:] if analyzer.confusion_history else []
+        'confusion_history': analyzer.confusion_history[-10:] if analyzer.confusion_history else [],
+        'session_info': {
+            'created_at': session.created_at,
+            'duration': session.get_duration(),
+            'question_index': session.current_question_index
+        }
     })
 
 @socketio.on('get_heatmap')
 def handle_get_heatmap(data):
     socket_id = request.sid
     
-    if socket_id not in connected_users:
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
         emit('heatmap', {
             'success': False,
             'message': '用户未认证'
         })
         return
     
-    user = connected_users[socket_id]
-    user_id = user.user_id
-    
-    if user_id not in user_bci_sessions:
-        emit('heatmap', {
-            'success': True,
-            'heatmap_data': [],
-            'hotspots': [],
-            'summary': {
-                'total_points': 0,
-                'hotspot_count': 0,
-                'avg_attention': 0,
-                'avg_confusion': 0
-            }
-        })
-        return
-    
-    analyzer = user_bci_sessions[user_id]['analyzer']
-    question_index = data.get('question_index', user_bci_sessions[user_id]['current_question'])
+    analyzer = session.bci_analyzer
+    user_id = session.user_id
+    question_index = data.get('question_index', session.current_question_index)
     
     heatmap = analyzer.generate_heatmap(question_index, user_id)
     
     emit('heatmap', {
         'success': True,
-        **heatmap
+        **heatmap,
+        'session_info': {
+            'question_index': session.current_question_index,
+            'duration': session.get_duration()
+        }
     })
 
 @socketio.on('get_recommendation')
 def handle_get_recommendation(data):
     socket_id = request.sid
     
-    if socket_id not in connected_users:
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
         emit('recommendation', {
             'success': False,
             'message': '用户未认证'
         })
         return
     
-    user = connected_users[socket_id]
-    user_id = user.user_id
+    user_id = session.user_id
+    analyzer = session.bci_analyzer
     
     a = data.get('a', 1.0)
     b = data.get('b', 0.0)
     c = data.get('c', 0.0)
     discriminant = data.get('discriminant', b * b - 4 * a * c)
-    
-    if user_id not in user_bci_sessions:
-        emit('recommendation', {
-            'success': True,
-            'recommendations': [],
-            'message': '无BCI数据，无需推荐'
-        })
-        return
-    
-    analyzer = user_bci_sessions[user_id]['analyzer']
     
     recommendations = analyzer.get_smart_recommendation(a, b, c, discriminant)
     
@@ -2101,7 +2495,7 @@ def handle_get_recommendation(data):
         try:
             log = RecommendationLog(
                 user_id=user_id,
-                question_index=user_bci_sessions[user_id]['current_question'],
+                question_index=session.current_question_index,
                 trigger_condition=rec.get('type', 'unknown'),
                 recommendation_type=rec.get('recommendation', 'none'),
                 recommendation_content=rec.get('description', ''),
@@ -2117,12 +2511,22 @@ def handle_get_recommendation(data):
         print(f"[BCI] Error committing recommendation log: {e}")
         db_session.rollback()
     
+    session.record_interaction('recommendation_triggered', {
+        'a': a, 'b': b, 'c': c,
+        'recommendations': recommendations
+    })
+    
     emit('recommendation', {
         'success': True,
         'recommendations': recommendations,
         'cognitive_state': {
             'state': analyzer.current_cognitive_state,
             'confidence': analyzer.state_confidence
+        },
+        'session_info': {
+            'created_at': session.created_at,
+            'duration': session.get_duration(),
+            'question_index': session.current_question_index
         },
         'timestamp': time.time()
     })
@@ -2131,38 +2535,50 @@ def handle_get_recommendation(data):
 def handle_set_question_context(data):
     socket_id = request.sid
     
-    if socket_id not in connected_users:
+    session = session_manager.get_session_by_sid(socket_id)
+    if not session:
+        emit('context_set', {
+            'success': False,
+            'message': '用户未认证'
+        })
         return
-    
-    user = connected_users[socket_id]
-    user_id = user.user_id
     
     question_index = data.get('question_index', 0)
     a = data.get('a')
     b = data.get('b')
     c = data.get('c')
     
-    if user_id not in user_bci_sessions:
-        user_bci_sessions[user_id] = {
-            'analyzer': BCIAnalyzer(),
-            'current_question': question_index,
-            'session_start': time.time()
-        }
+    session.current_question_index = question_index
     
-    user_bci_sessions[user_id]['current_question'] = question_index
-    
-    emit('context_set', {
-        'success': True,
-        'question_index': question_index
-    })
+    if a is not None and b is not None and c is not None:
+        session.current_coefficients = {'a': a, 'b': b, 'c': c}
+        
+        coord_result = coordinate_service.calculate_optimal_view(a, b, c, use_cache=True)
+        
+        emit('context_set', {
+            'success': True,
+            'question_index': question_index,
+            'view_mode': coord_result['optimal_view'].get('mode', 'standard'),
+            'view_cached': coord_result.get('cached', False)
+        })
+    else:
+        emit('context_set', {
+            'success': True,
+            'question_index': question_index
+        })
 
 @app.route('/api/bci/status', methods=['GET'])
 def get_bci_status():
+    session_stats = session_manager.get_stats()
+    cache_stats = coordinate_service.get_cache_stats()
+    
     return jsonify({
         'success': True,
         'bci_enabled': True,
         'numpy_available': HAS_NUMPY,
-        'message': 'BCI分析系统已就绪'
+        'message': 'BCI分析系统已就绪',
+        'session_manager': session_stats,
+        'coordinate_cache': cache_stats
     })
 
 @app.route('/api/bci/simulate', methods=['POST'])
@@ -2170,34 +2586,112 @@ def simulate_bci_data():
     data = request.get_json()
     user_id = data.get('user_id', 'simulated_user')
     
-    import random
+    session = session_manager.get_session_by_user_id(user_id)
+    if not session:
+        import uuid
+        session = session_manager.create_session(user_id, str(uuid.uuid4()))
+    
+    analyzer = session.bci_analyzer
     
     base_attention = data.get('base_attention', 0.5)
-    noise = random.uniform(-0.2, 0.2)
-    attention = max(0.0, min(1.0, base_attention + noise))
     
-    if user_id not in user_bci_sessions:
-        user_bci_sessions[user_id] = {
-            'analyzer': BCIAnalyzer(),
-            'current_question': 0,
-            'session_start': time.time()
-        }
+    discriminant = data.get('discriminant')
+    a = data.get('a', 1)
+    b = data.get('b', 0)
+    c = data.get('c', 0)
     
-    analyzer = user_bci_sessions[user_id]['analyzer']
+    if discriminant is None:
+        discriminant = b * b - 4 * a * c
+    
+    if discriminant < -1e-10:
+        attention = max(0.0, min(1.0, 0.35))
+        confusion = 0.7
+    elif abs(discriminant) < 1e-10:
+        attention = max(0.0, min(1.0, 0.55))
+        confusion = 0.35
+    else:
+        attention = max(0.0, min(1.0, 0.75))
+        confusion = 0.15
+    
+    a_abs = abs(a)
+    if a_abs > 20:
+        attention = max(0.2, attention - 0.2)
+        confusion = min(0.9, confusion + 0.25)
+    elif a_abs > 10:
+        attention = max(0.25, attention - 0.15)
+        confusion = min(0.85, confusion + 0.2)
+    elif a_abs > 5:
+        attention = max(0.3, attention - 0.1)
+        confusion = min(0.8, confusion + 0.15)
     
     alpha = 0.5 - (attention - 0.5) * 0.3
     beta = 0.3 + (attention - 0.5) * 0.4
-    theta = 0.2 + random.uniform(-0.1, 0.1)
-    delta = 0.1
-    gamma = 0.1 + (attention - 0.5) * 0.2
+    theta = 0.2 + confusion * 0.3
+    delta = 0.1 + (1 - attention) * 0.15
+    gamma = 0.1 + attention * 0.2
     
     analysis = analyzer.analyze_eeg_band_power(alpha, beta, theta, delta, gamma)
+    
+    session.current_coefficients = {'a': a, 'b': b, 'c': c}
+    session.record_interaction('bci_simulate', {
+        'attention': analysis['attention_score'],
+        'confusion': analysis['confusion_score'],
+        'discriminant': discriminant
+    })
     
     return jsonify({
         'success': True,
         'simulated': True,
-        'attention': attention,
-        'analysis': analysis
+        'user_id': user_id,
+        'attention': analysis['attention_score'],
+        'confusion': analysis['confusion_score'],
+        'cognitive_state': analyzer.current_cognitive_state,
+        'analysis': analysis,
+        'difficulty_context': {
+            'discriminant': discriminant,
+            'discriminant_type': 'complex' if discriminant < -1e-10 else ('repeated' if abs(discriminant) < 1e-10 else 'real'),
+            'a': a, 'b': b, 'c': c
+        },
+        'session_info': {
+            'created_at': session.created_at,
+            'duration': session.get_duration()
+        }
+    })
+
+@app.route('/api/admin/sessions', methods=['GET'])
+def get_session_stats():
+    stats = session_manager.get_stats()
+    return jsonify({
+        'success': True,
+        'stats': stats,
+        'timestamp': time.time()
+    })
+
+@app.route('/api/admin/cache', methods=['GET'])
+def get_cache_stats():
+    stats = coordinate_service.get_cache_stats()
+    return jsonify({
+        'success': True,
+        'stats': stats,
+        'timestamp': time.time()
+    })
+
+@app.route('/api/admin/cache/clear', methods=['POST'])
+def clear_cache():
+    coordinate_service.clear_cache()
+    return jsonify({
+        'success': True,
+        'message': 'Coordinate cache cleared',
+        'timestamp': time.time()
+    })
+
+@app.route('/api/admin/sessions/cleanup', methods=['POST'])
+def cleanup_timeout_sessions():
+    cleaned = session_manager.cleanup_timeout_sessions()
+    return jsonify({
+        'success': True,
+        'cleaned_count': cleaned,
+        'timestamp': time.time()
     })
 
 def create_app():
