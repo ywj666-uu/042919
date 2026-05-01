@@ -98,8 +98,99 @@ class ConnectedUser:
         self.joined_at = time.time()
         self.last_ping = time.time()
         self.current_room = None
-        self.is_speaking = False
-        self.voice_buffer = []
+
+class BCIData(db.Model):
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.String(64), db.ForeignKey('user.id'), nullable=False)
+    question_index = db.Column(db.Integer, default=0)
+    
+    attention_score = db.Column(db.Float, default=0.5)
+    meditation_score = db.Column(db.Float, default=0.5)
+    
+    alpha_power = db.Column(db.Float, default=0.0)
+    beta_power = db.Column(db.Float, default=0.0)
+    theta_power = db.Column(db.Float, default=0.0)
+    delta_power = db.Column(db.Float, default=0.0)
+    gamma_power = db.Column(db.Float, default=0.0)
+    
+    cognitive_load = db.Column(db.Float, default=0.5)
+    confusion_score = db.Column(db.Float, default=0.0)
+    engagement_score = db.Column(db.Float, default=0.5)
+    
+    interaction_duration = db.Column(db.Float, default=0.0)
+    interaction_type = db.Column(db.String(50), nullable=True)
+    interaction_target = db.Column(db.String(50), nullable=True)
+    
+    a_coefficient = db.Column(db.Float, nullable=True)
+    b_coefficient = db.Column(db.Float, nullable=True)
+    c_coefficient = db.Column(db.Float, nullable=True)
+    
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+
+class CognitiveState(db.Model):
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.String(64), db.ForeignKey('user.id'), nullable=False)
+    
+    state_type = db.Column(db.String(50), nullable=False)
+    confidence = db.Column(db.Float, default=0.0)
+    
+    start_time = db.Column(db.DateTime, default=datetime.utcnow)
+    end_time = db.Column(db.DateTime, nullable=True)
+    
+    duration = db.Column(db.Float, default=0.0)
+    
+    context_question_index = db.Column(db.Integer, default=0)
+    context_a = db.Column(db.Float, nullable=True)
+    context_b = db.Column(db.Float, nullable=True)
+    context_c = db.Column(db.Float, nullable=True)
+    context_discriminant = db.Column(db.Float, nullable=True)
+    
+    recommendation_triggered = db.Column(db.Boolean, default=False)
+    recommendation_type = db.Column(db.String(50), nullable=True)
+    recommendation_effective = db.Column(db.Boolean, nullable=True)
+    
+    notes = db.Column(db.Text, nullable=True)
+
+class HeatMapData(db.Model):
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.String(64), db.ForeignKey('user.id'), nullable=False)
+    question_index = db.Column(db.Integer, default=0)
+    
+    x_coordinate = db.Column(db.Float, nullable=False)
+    y_coordinate = db.Column(db.Float, nullable=False)
+    
+    attention_density = db.Column(db.Float, default=0.0)
+    confusion_density = db.Column(db.Float, default=0.0)
+    dwell_time = db.Column(db.Float, default=0.0)
+    
+    interaction_count = db.Column(db.Integer, default=0)
+    interaction_type = db.Column(db.String(50), nullable=True)
+    
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+
+class RecommendationLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.String(64), db.ForeignKey('user.id'), nullable=False)
+    question_index = db.Column(db.Integer, default=0)
+    
+    trigger_condition = db.Column(db.String(100), nullable=False)
+    recommendation_type = db.Column(db.String(50), nullable=False)
+    recommendation_content = db.Column(db.Text, nullable=True)
+    
+    cognitive_state_before = db.Column(db.String(50), nullable=True)
+    cognitive_state_after = db.Column(db.String(50), nullable=True)
+    
+    attention_before = db.Column(db.Float, nullable=True)
+    attention_after = db.Column(db.Float, nullable=True)
+    
+    confusion_before = db.Column(db.Float, nullable=True)
+    confusion_after = db.Column(db.Float, nullable=True)
+    
+    user_feedback = db.Column(db.String(50), nullable=True)
+    is_effective = db.Column(db.Boolean, default=False)
+    
+    shown_at = db.Column(db.DateTime, default=datetime.utcnow)
+    dismissed_at = db.Column(db.DateTime, nullable=True)
 
 connected_users = {}
 user_socket_map = {}
@@ -274,6 +365,356 @@ class VoiceNoiseReducer:
         
         snr = 10 * np.log10(signal_power / noise_power + 1e-10)
         return snr > threshold_db
+
+class BCIAnalyzer:
+    def __init__(self):
+        self.baseline_alpha = 0.5
+        self.baseline_beta = 0.3
+        self.baseline_theta = 0.2
+        self.baseline_gamma = 0.1
+        
+        self.cognitive_load_threshold = 0.7
+        self.confusion_threshold = 0.5
+        self.attention_low_threshold = 0.3
+        
+        self.history_window = 50
+        self.attention_history = []
+        self.confusion_history = []
+        self.cognitive_load_history = []
+        
+        self.alpha_beta_ratio_history = []
+        self.beta_theta_ratio_history = []
+        
+        self.interaction_heatmap = defaultdict(lambda: {
+            'attention': 0.0,
+            'confusion': 0.0,
+            'dwell_time': 0.0,
+            'interactions': 0
+        })
+        
+        self.current_cognitive_state = 'neutral'
+        self.state_confidence = 0.5
+        self.state_start_time = time.time()
+        
+        self.confusion_contexts = {
+            'complex_roots': 0.0,
+            'large_coefficients': 0.0,
+            'vertex_understanding': 0.0,
+            'asymptotic_behavior': 0.0
+        }
+    
+    def reset_baseline(self, alpha=0.5, beta=0.3, theta=0.2, gamma=0.1):
+        self.baseline_alpha = alpha
+        self.baseline_beta = beta
+        self.baseline_theta = theta
+        self.baseline_gamma = gamma
+        
+        self.attention_history = []
+        self.confusion_history = []
+        self.cognitive_load_history = []
+        self.alpha_beta_ratio_history = []
+        self.beta_theta_ratio_history = []
+    
+    def analyze_eeg_band_power(self, alpha, beta, theta, delta=0.1, gamma=0.1):
+        total = alpha + beta + theta + delta + gamma
+        if total == 0:
+            total = 1
+        
+        alpha_normalized = alpha / total
+        beta_normalized = beta / total
+        theta_normalized = theta / total
+        gamma_normalized = gamma / total
+        
+        alpha_beta_ratio = alpha_normalized / max(beta_normalized, 0.01)
+        beta_theta_ratio = beta_normalized / max(theta_normalized, 0.01)
+        
+        self.alpha_beta_ratio_history.append(alpha_beta_ratio)
+        self.beta_theta_ratio_history.append(beta_theta_ratio)
+        
+        if len(self.alpha_beta_ratio_history) > self.history_window:
+            self.alpha_beta_ratio_history = self.alpha_beta_ratio_history[-self.history_window:]
+            self.beta_theta_ratio_history = self.beta_theta_ratio_history[-self.history_window:]
+        
+        attention_score = self._calculate_attention(beta_normalized, alpha_normalized, gamma_normalized)
+        
+        confusion_score = self._calculate_confusion(alpha_beta_ratio, theta_normalized, beta_theta_ratio)
+        
+        cognitive_load = self._calculate_cognitive_load(beta_normalized, theta_normalized, gamma_normalized)
+        
+        meditation_score = self._calculate_meditation(alpha_normalized, theta_normalized)
+        
+        engagement_score = self._calculate_engagement(beta_normalized, gamma_normalized, theta_normalized)
+        
+        self.attention_history.append(attention_score)
+        self.confusion_history.append(confusion_score)
+        self.cognitive_load_history.append(cognitive_load)
+        
+        if len(self.attention_history) > self.history_window:
+            self.attention_history = self.attention_history[-self.history_window:]
+            self.confusion_history = self.confusion_history[-self.history_window:]
+            self.cognitive_load_history = self.cognitive_load_history[-self.history_window:]
+        
+        new_state, confidence = self._detect_cognitive_state(
+            attention_score, confusion_score, cognitive_load, engagement_score
+        )
+        
+        if new_state != self.current_cognitive_state:
+            self.current_cognitive_state = new_state
+            self.state_confidence = confidence
+            self.state_start_time = time.time()
+        
+        return {
+            'attention_score': float(attention_score),
+            'meditation_score': float(meditation_score),
+            'confusion_score': float(confusion_score),
+            'cognitive_load': float(cognitive_load),
+            'engagement_score': float(engagement_score),
+            'alpha_beta_ratio': float(alpha_beta_ratio),
+            'beta_theta_ratio': float(beta_theta_ratio),
+            'cognitive_state': self.current_cognitive_state,
+            'state_confidence': float(self.state_confidence),
+            'state_duration': float(time.time() - self.state_start_time)
+        }
+    
+    def _calculate_attention(self, beta, alpha, gamma):
+        beta_factor = beta / max(self.baseline_beta, 0.01)
+        alpha_factor = alpha / max(self.baseline_alpha, 0.01)
+        gamma_factor = gamma / max(self.baseline_gamma, 0.01)
+        
+        attention = 0.5 * beta_factor + 0.3 * gamma_factor - 0.2 * alpha_factor
+        attention = max(0.0, min(1.0, attention))
+        
+        return attention
+    
+    def _calculate_confusion(self, alpha_beta_ratio, theta, beta_theta_ratio):
+        high_alpha_beta = alpha_beta_ratio > 2.0
+        high_theta = theta > 0.3
+        low_beta_theta = beta_theta_ratio < 1.0
+        
+        confusion = 0.0
+        
+        if high_alpha_beta:
+            confusion += 0.4
+        if high_theta:
+            confusion += 0.35
+        if low_beta_theta:
+            confusion += 0.25
+        
+        if len(self.confusion_history) >= 5:
+            recent_confusion = sum(self.confusion_history[-5:]) / 5
+            confusion = confusion * 0.6 + recent_confusion * 0.4
+        
+        return max(0.0, min(1.0, confusion))
+    
+    def _calculate_cognitive_load(self, beta, theta, gamma):
+        beta_theta_ratio = beta / max(theta, 0.01)
+        
+        if beta_theta_ratio > 1.5:
+            load = 0.3
+        elif beta_theta_ratio > 1.0:
+            load = 0.5
+        elif beta_theta_ratio > 0.5:
+            load = 0.7
+        else:
+            load = 0.9
+        
+        gamma_factor = gamma / max(self.baseline_gamma, 0.01)
+        if gamma_factor > 1.5:
+            load = max(0.2, load - 0.2)
+        
+        return max(0.0, min(1.0, load))
+    
+    def _calculate_meditation(self, alpha, theta):
+        alpha_factor = alpha / max(self.baseline_alpha, 0.01)
+        theta_factor = theta / max(self.baseline_theta, 0.01)
+        
+        meditation = 0.6 * alpha_factor + 0.4 * theta_factor
+        meditation = max(0.0, min(1.0, meditation))
+        
+        return meditation
+    
+    def _calculate_engagement(self, beta, gamma, theta):
+        beta_factor = beta / max(self.baseline_beta, 0.01)
+        gamma_factor = gamma / max(self.baseline_gamma, 0.01)
+        theta_factor = theta / max(self.baseline_theta, 0.01)
+        
+        engagement = 0.5 * beta_factor + 0.35 * gamma_factor - 0.15 * theta_factor
+        engagement = max(0.0, min(1.0, engagement))
+        
+        return engagement
+    
+    def _detect_cognitive_state(self, attention, confusion, cognitive_load, engagement):
+        if confusion > self.confusion_threshold and attention < self.attention_low_threshold:
+            return 'confused', min(0.9, confusion * 1.2)
+        
+        if cognitive_load > self.cognitive_load_threshold and attention > 0.5:
+            return 'high_load', min(0.9, cognitive_load * 1.1)
+        
+        if attention > 0.7 and engagement > 0.6:
+            return 'focused', min(0.9, (attention + engagement) / 2)
+        
+        if attention < 0.3 and engagement < 0.3:
+            return 'distracted', min(0.9, 1.0 - attention)
+        
+        return 'neutral', 0.5
+    
+    def record_interaction(self, x, y, interaction_type, duration=0.1, target=None):
+        key = (round(x, 1), round(y, 1))
+        
+        self.interaction_heatmap[key]['interactions'] += 1
+        self.interaction_heatmap[key]['dwell_time'] += duration
+        
+        if interaction_type == 'hover':
+            self.interaction_heatmap[key]['attention'] += 0.1
+        elif interaction_type == 'click' or interaction_type == 'grab':
+            self.interaction_heatmap[key]['attention'] += 0.3
+        elif interaction_type == 'error':
+            self.interaction_heatmap[key]['confusion'] += 0.4
+        elif interaction_type == 'repeat':
+            self.interaction_heatmap[key]['confusion'] += 0.3
+            self.interaction_heatmap[key]['attention'] += 0.15
+        
+        if target:
+            if target == 'complex_roots' or target == 'complex_root':
+                self.confusion_contexts['complex_roots'] += 0.2
+            elif target == 'vertex':
+                self.confusion_contexts['vertex_understanding'] += 0.1
+            elif target == 'coefficient_a':
+                self.confusion_contexts['asymptotic_behavior'] += 0.15
+        
+        return key
+    
+    def generate_heatmap(self, question_index=0, user_id=None):
+        heatmap_data = []
+        
+        for (x, y), data in self.interaction_heatmap.items():
+            total_interactions = data['interactions']
+            if total_interactions == 0:
+                continue
+            
+            attention_density = min(1.0, data['attention'] / max(total_interactions, 1))
+            confusion_density = min(1.0, data['confusion'] / max(total_interactions, 1))
+            
+            heatmap_data.append({
+                'x': float(x),
+                'y': float(y),
+                'attention_density': float(attention_density),
+                'confusion_density': float(confusion_density),
+                'dwell_time': float(data['dwell_time']),
+                'interaction_count': total_interactions
+            })
+        
+        hotspots = []
+        for point in heatmap_data:
+            hotspot_score = point['confusion_density'] * 2 + point['attention_density']
+            if hotspot_score > 0.5:
+                hotspots.append({
+                    **point,
+                    'hotspot_score': float(hotspot_score)
+                })
+        
+        hotspots.sort(key=lambda x: x['hotspot_score'], reverse=True)
+        
+        return {
+            'heatmap_data': heatmap_data,
+            'hotspots': hotspots[:10],
+            'summary': {
+                'total_points': len(heatmap_data),
+                'hotspot_count': len(hotspots),
+                'avg_attention': sum(p['attention_density'] for p in heatmap_data) / max(len(heatmap_data), 1),
+                'avg_confusion': sum(p['confusion_density'] for p in heatmap_data) / max(len(heatmap_data), 1)
+            }
+        }
+    
+    def detect_confusion_context(self, a, b, c, discriminant):
+        contexts = []
+        
+        if discriminant < 0:
+            if self.confusion_contexts['complex_roots'] > 0.5:
+                contexts.append({
+                    'type': 'complex_roots',
+                    'confidence': float(self.confusion_contexts['complex_roots']),
+                    'recommendation': 'show_riemann_surface',
+                    'description': '学生在复数根区域产生困惑，建议展示黎曼曲面辅助理解'
+                })
+        
+        if abs(a) > 5:
+            if self.confusion_contexts['asymptotic_behavior'] > 0.4:
+                contexts.append({
+                    'type': 'large_coefficient',
+                    'confidence': float(self.confusion_contexts['asymptotic_behavior']),
+                    'recommendation': 'animate_asymptotic',
+                    'description': '学生在大系数抛物线区域产生困惑，建议动画展示渐近行为'
+                })
+        
+        if self.confusion_contexts['vertex_understanding'] > 0.5:
+            contexts.append({
+                'type': 'vertex_confusion',
+                'confidence': float(self.confusion_contexts['vertex_understanding']),
+                'recommendation': 'highlight_vertex',
+                'description': '学生对顶点概念产生困惑，建议高亮顶点并说明其意义'
+            })
+        
+        return contexts
+    
+    def get_smart_recommendation(self, a, b, c, discriminant):
+        recommendations = []
+        
+        confusion_contexts = self.detect_confusion_context(a, b, c, discriminant)
+        
+        for context in confusion_contexts:
+            if context['confidence'] > 0.5:
+                recommendations.append(context)
+        
+        if len(self.confusion_history) >= 10:
+            avg_confusion = sum(self.confusion_history[-10:]) / 10
+            avg_attention = sum(self.attention_history[-10:]) / 10
+            
+            if avg_confusion > 0.6 and avg_attention < 0.4:
+                recommendations.append({
+                    'type': 'general_confusion',
+                    'confidence': float(avg_confusion),
+                    'recommendation': 'step_by_step_guidance',
+                    'description': '检测到普遍困惑状态，建议提供分步指导'
+                })
+        
+        if len(self.cognitive_load_history) >= 10:
+            avg_load = sum(self.cognitive_load_history[-10:]) / 10
+            
+            if avg_load > 0.8:
+                recommendations.append({
+                    'type': 'cognitive_overload',
+                    'confidence': float(avg_load),
+                    'recommendation': 'simplify_problem',
+                    'description': '检测到认知过载，建议简化问题或提供更多提示'
+                })
+        
+        recommendations.sort(key=lambda x: x['confidence'], reverse=True)
+        
+        return recommendations
+    
+    def clear_history(self):
+        self.attention_history = []
+        self.confusion_history = []
+        self.cognitive_load_history = []
+        self.alpha_beta_ratio_history = []
+        self.beta_theta_ratio_history = []
+        self.interaction_heatmap.clear()
+        
+        for key in self.confusion_contexts:
+            self.confusion_contexts[key] = 0.0
+        
+        self.current_cognitive_state = 'neutral'
+        self.state_confidence = 0.5
+        self.state_start_time = time.time()
+
+bci_analyzer = BCIAnalyzer()
+
+user_bci_sessions = defaultdict(lambda: {
+    'analyzer': BCIAnalyzer(),
+    'current_question': 0,
+    'session_start': time.time()
+})
 
 class VoiceCommandParser:
     def __init__(self):
@@ -1170,6 +1611,308 @@ def handle_ping():
     emit('pong', {
         'timestamp': time.time(),
         'message': 'pong'
+    })
+
+@socketio.on('bci_data')
+def handle_bci_data(data):
+    socket_id = request.sid
+    
+    if socket_id not in connected_users:
+        return
+    
+    user = connected_users[socket_id]
+    user_id = user.user_id
+    
+    if user_id not in user_bci_sessions:
+        user_bci_sessions[user_id] = {
+            'analyzer': BCIAnalyzer(),
+            'current_question': 0,
+            'session_start': time.time()
+        }
+    
+    analyzer = user_bci_sessions[user_id]['analyzer']
+    
+    alpha = data.get('alpha', 0.5)
+    beta = data.get('beta', 0.3)
+    theta = data.get('theta', 0.2)
+    delta = data.get('delta', 0.1)
+    gamma = data.get('gamma', 0.1)
+    
+    attention_score = data.get('attention_score')
+    meditation_score = data.get('meditation_score')
+    
+    if attention_score is not None:
+        beta = 0.3 + (attention_score - 0.5) * 0.4
+        alpha = 0.5 - (attention_score - 0.5) * 0.3
+    
+    analysis = analyzer.analyze_eeg_band_power(alpha, beta, theta, delta, gamma)
+    
+    db_session = db.session
+    try:
+        bci_record = BCIData(
+            user_id=user_id,
+            question_index=user_bci_sessions[user_id]['current_question'],
+            attention_score=analysis['attention_score'],
+            meditation_score=analysis['meditation_score'],
+            alpha_power=alpha,
+            beta_power=beta,
+            theta_power=theta,
+            delta_power=delta,
+            gamma_power=gamma,
+            cognitive_load=analysis['cognitive_load'],
+            confusion_score=analysis['confusion_score'],
+            engagement_score=analysis['engagement_score']
+        )
+        db_session.add(bci_record)
+        db_session.commit()
+    except Exception as e:
+        print(f"[BCI] Error saving BCI data: {e}")
+        db_session.rollback()
+    
+    emit('bci_analysis', {
+        'success': True,
+        'analysis': analysis,
+        'timestamp': time.time()
+    })
+
+@socketio.on('interaction_record')
+def handle_interaction_record(data):
+    socket_id = request.sid
+    
+    if socket_id not in connected_users:
+        return
+    
+    user = connected_users[socket_id]
+    user_id = user.user_id
+    
+    if user_id not in user_bci_sessions:
+        user_bci_sessions[user_id] = {
+            'analyzer': BCIAnalyzer(),
+            'current_question': 0,
+            'session_start': time.time()
+        }
+    
+    analyzer = user_bci_sessions[user_id]['analyzer']
+    
+    x = data.get('x', 0.0)
+    y = data.get('y', 0.0)
+    interaction_type = data.get('type', 'hover')
+    duration = data.get('duration', 0.1)
+    target = data.get('target')
+    
+    key = analyzer.record_interaction(x, y, interaction_type, duration, target)
+    
+    emit('interaction_recorded', {
+        'success': True,
+        'key': list(key) if isinstance(key, tuple) else key,
+        'timestamp': time.time()
+    })
+
+@socketio.on('get_cognitive_state')
+def handle_get_cognitive_state(data):
+    socket_id = request.sid
+    
+    if socket_id not in connected_users:
+        emit('cognitive_state', {
+            'success': False,
+            'message': '用户未认证'
+        })
+        return
+    
+    user = connected_users[socket_id]
+    user_id = user.user_id
+    
+    if user_id not in user_bci_sessions:
+        emit('cognitive_state', {
+            'success': True,
+            'state': 'neutral',
+            'confidence': 0.5,
+            'message': '无BCI数据，使用默认状态'
+        })
+        return
+    
+    analyzer = user_bci_sessions[user_id]['analyzer']
+    
+    emit('cognitive_state', {
+        'success': True,
+        'state': analyzer.current_cognitive_state,
+        'confidence': analyzer.state_confidence,
+        'state_duration': time.time() - analyzer.state_start_time,
+        'attention_history': analyzer.attention_history[-10:] if analyzer.attention_history else [],
+        'confusion_history': analyzer.confusion_history[-10:] if analyzer.confusion_history else []
+    })
+
+@socketio.on('get_heatmap')
+def handle_get_heatmap(data):
+    socket_id = request.sid
+    
+    if socket_id not in connected_users:
+        emit('heatmap', {
+            'success': False,
+            'message': '用户未认证'
+        })
+        return
+    
+    user = connected_users[socket_id]
+    user_id = user.user_id
+    
+    if user_id not in user_bci_sessions:
+        emit('heatmap', {
+            'success': True,
+            'heatmap_data': [],
+            'hotspots': [],
+            'summary': {
+                'total_points': 0,
+                'hotspot_count': 0,
+                'avg_attention': 0,
+                'avg_confusion': 0
+            }
+        })
+        return
+    
+    analyzer = user_bci_sessions[user_id]['analyzer']
+    question_index = data.get('question_index', user_bci_sessions[user_id]['current_question'])
+    
+    heatmap = analyzer.generate_heatmap(question_index, user_id)
+    
+    emit('heatmap', {
+        'success': True,
+        **heatmap
+    })
+
+@socketio.on('get_recommendation')
+def handle_get_recommendation(data):
+    socket_id = request.sid
+    
+    if socket_id not in connected_users:
+        emit('recommendation', {
+            'success': False,
+            'message': '用户未认证'
+        })
+        return
+    
+    user = connected_users[socket_id]
+    user_id = user.user_id
+    
+    a = data.get('a', 1.0)
+    b = data.get('b', 0.0)
+    c = data.get('c', 0.0)
+    discriminant = data.get('discriminant', b * b - 4 * a * c)
+    
+    if user_id not in user_bci_sessions:
+        emit('recommendation', {
+            'success': True,
+            'recommendations': [],
+            'message': '无BCI数据，无需推荐'
+        })
+        return
+    
+    analyzer = user_bci_sessions[user_id]['analyzer']
+    
+    recommendations = analyzer.get_smart_recommendation(a, b, c, discriminant)
+    
+    db_session = db.session
+    for rec in recommendations:
+        try:
+            log = RecommendationLog(
+                user_id=user_id,
+                question_index=user_bci_sessions[user_id]['current_question'],
+                trigger_condition=rec.get('type', 'unknown'),
+                recommendation_type=rec.get('recommendation', 'none'),
+                recommendation_content=rec.get('description', ''),
+                confidence=rec.get('confidence', 0.0)
+            )
+            db_session.add(log)
+        except Exception as e:
+            print(f"[BCI] Error saving recommendation log: {e}")
+    
+    try:
+        db_session.commit()
+    except Exception as e:
+        print(f"[BCI] Error committing recommendation log: {e}")
+        db_session.rollback()
+    
+    emit('recommendation', {
+        'success': True,
+        'recommendations': recommendations,
+        'cognitive_state': {
+            'state': analyzer.current_cognitive_state,
+            'confidence': analyzer.state_confidence
+        },
+        'timestamp': time.time()
+    })
+
+@socketio.on('set_question_context')
+def handle_set_question_context(data):
+    socket_id = request.sid
+    
+    if socket_id not in connected_users:
+        return
+    
+    user = connected_users[socket_id]
+    user_id = user.user_id
+    
+    question_index = data.get('question_index', 0)
+    a = data.get('a')
+    b = data.get('b')
+    c = data.get('c')
+    
+    if user_id not in user_bci_sessions:
+        user_bci_sessions[user_id] = {
+            'analyzer': BCIAnalyzer(),
+            'current_question': question_index,
+            'session_start': time.time()
+        }
+    
+    user_bci_sessions[user_id]['current_question'] = question_index
+    
+    emit('context_set', {
+        'success': True,
+        'question_index': question_index
+    })
+
+@app.route('/api/bci/status', methods=['GET'])
+def get_bci_status():
+    return jsonify({
+        'success': True,
+        'bci_enabled': True,
+        'numpy_available': HAS_NUMPY,
+        'message': 'BCI分析系统已就绪'
+    })
+
+@app.route('/api/bci/simulate', methods=['POST'])
+def simulate_bci_data():
+    data = request.get_json()
+    user_id = data.get('user_id', 'simulated_user')
+    
+    import random
+    
+    base_attention = data.get('base_attention', 0.5)
+    noise = random.uniform(-0.2, 0.2)
+    attention = max(0.0, min(1.0, base_attention + noise))
+    
+    if user_id not in user_bci_sessions:
+        user_bci_sessions[user_id] = {
+            'analyzer': BCIAnalyzer(),
+            'current_question': 0,
+            'session_start': time.time()
+        }
+    
+    analyzer = user_bci_sessions[user_id]['analyzer']
+    
+    alpha = 0.5 - (attention - 0.5) * 0.3
+    beta = 0.3 + (attention - 0.5) * 0.4
+    theta = 0.2 + random.uniform(-0.1, 0.1)
+    delta = 0.1
+    gamma = 0.1 + (attention - 0.5) * 0.2
+    
+    analysis = analyzer.analyze_eeg_band_power(alpha, beta, theta, delta, gamma)
+    
+    return jsonify({
+        'success': True,
+        'simulated': True,
+        'attention': attention,
+        'analysis': analysis
     })
 
 def create_app():

@@ -38,6 +38,12 @@ const ThreeEngine = (function() {
     let particleSystem = null;
     let lightStrip = null;
 
+    let riemannSurface = null;
+    let heatmapPlane = null;
+    let heatmapData = [];
+    let hologramOverlay = null;
+    let recommendationMessage = null;
+
     let state = {
         a: 1, b: 0, c: 0,
         xMin: -10, xMax: 10,
@@ -46,7 +52,20 @@ const ThreeEngine = (function() {
         userRoots: [],
         time: 0,
         isVR: false,
-        isAR: false
+        isAR: false,
+        showRiemannSurface: false,
+        showHeatmap: false,
+        cognitiveState: 'neutral',
+        attentionScore: 0.5,
+        confusionScore: 0.0
+    };
+
+    let bciState = {
+        isConnected: false,
+        deviceType: null,
+        attentionHistory: [],
+        confusionHistory: [],
+        maxHistoryLength: 100
     };
 
     let xrState = {
@@ -65,7 +84,11 @@ const ThreeEngine = (function() {
         onCoefficientsChange: null,
         onUserRootsChange: null,
         onGrabStart: null,
-        onGrabEnd: null
+        onGrabEnd: null,
+        onCognitiveStateChange: null,
+        onAttentionChange: null,
+        onConfusionChange: null,
+        onRecommendationTriggered: null
     };
 
     function init(containerElement) {
@@ -513,6 +536,496 @@ const ThreeEngine = (function() {
         renderer.setSize(width, height);
     }
 
+    function createRiemannSurface() {
+        if (riemannSurface) {
+            scene.remove(riemannSurface);
+            if (riemannSurface.geometry) riemannSurface.geometry.dispose();
+            if (riemannSurface.material) riemannSurface.material.dispose();
+        }
+
+        const a = state.a;
+        const b = state.b;
+        const c = state.c;
+        
+        const discriminant = b * b - 4 * a * c;
+        
+        if (discriminant >= 0) {
+            console.log('[Riemann] No complex roots, skipping Riemann surface');
+            return null;
+        }
+
+        const realPart = -b / (2 * a);
+        const imaginaryPart = Math.sqrt(Math.abs(discriminant)) / (2 * a);
+
+        const gridSize = 60;
+        const realRange = 8;
+        const imagRange = 8;
+
+        const geometry = new THREE.ParametricGeometry(
+            function(u, v, target) {
+                const real = (u - 0.5) * realRange;
+                const imag = (v - 0.5) * imagRange;
+
+                const z_real = real;
+                const z_imag = imag;
+
+                const term1_real = a * (z_real * z_real - z_imag * z_imag) + b * z_real + c;
+                const term1_imag = a * (2 * z_real * z_imag) + b * z_imag;
+
+                const x = real;
+                const z = imag;
+                
+                const magnitude = Math.sqrt(term1_real * term1_real + term1_imag * term1_imag);
+                const y = Math.log(magnitude + 1) * 0.5;
+
+                target.set(x, y, z);
+            },
+            gridSize,
+            gridSize
+        );
+
+        geometry.computeVertexNormals();
+
+        const material = new THREE.MeshPhysicalMaterial({
+            color: 0x8b5cf6,
+            transparent: true,
+            opacity: 0.6,
+            transmission: 0.3,
+            roughness: 0.1,
+            metalness: 0.2,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.1,
+            reflectivity: 0.8,
+            ior: 1.5,
+            side: THREE.DoubleSide,
+            vertexColors: true
+        });
+
+        const colors = [];
+        const positions = geometry.attributes.position;
+        const maxY = Math.max(...Array.from(positions.array).filter((_, i) => i % 3 === 1));
+
+        for (let i = 0; i < positions.count; i++) {
+            const y = positions.getY(i);
+            const t = Math.min(1, y / (maxY + 0.1));
+            
+            const color = new THREE.Color();
+            color.setHSL(0.7 + t * 0.2, 0.8, 0.5 + t * 0.2);
+            
+            colors.push(color.r, color.g, color.b);
+        }
+
+        geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+        riemannSurface = new THREE.Mesh(geometry, material);
+        riemannSurface.position.y = 0;
+        riemannSurface.userData.type = 'riemann_surface';
+
+        const edgeGeometry = new THREE.EdgesGeometry(geometry);
+        const edgeMaterial = new THREE.LineBasicMaterial({
+            color: 0xa78bfa,
+            transparent: true,
+            opacity: 0.4
+        });
+        const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+        riemannSurface.add(edges);
+
+        const rootMarker = createComplexRootMarker(realPart, imaginaryPart);
+        if (rootMarker) {
+            riemannSurface.add(rootMarker);
+        }
+
+        return riemannSurface;
+    }
+
+    function createComplexRootMarker(realPart, imaginaryPart) {
+        const group = new THREE.Group();
+
+        const glowGeometry = new THREE.RingGeometry(0.8, 1.2, 32);
+        const glowMaterial = new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            transparent: true,
+            opacity: 0.6,
+            side: THREE.DoubleSide
+        });
+        const glow1 = new THREE.Mesh(glowGeometry, glowMaterial);
+        glow1.rotation.x = Math.PI / 2;
+        group.add(glow1);
+
+        const glow2 = glow1.clone();
+        glow2.rotation.x = Math.PI / 2;
+        glow2.position.y = imaginaryPart * 2;
+        group.add(glow2);
+
+        const lineGeometry = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(0, imaginaryPart * 2, 0)
+        ]);
+        const lineMaterial = new THREE.LineDashedMaterial({
+            color: 0xf59e0b,
+            dashSize: 0.2,
+            gapSize: 0.1,
+            transparent: true,
+            opacity: 0.8
+        });
+        const line = new THREE.Line(lineGeometry, lineMaterial);
+        line.computeLineDistances();
+        group.add(line);
+
+        const sphereGeometry = new THREE.IcosahedronGeometry(0.3, 1);
+        const sphereMaterial = new THREE.MeshStandardMaterial({
+            color: 0xf59e0b,
+            emissive: 0xf59e0b,
+            emissiveIntensity: 0.5,
+            metalness: 0.3,
+            roughness: 0.4
+        });
+        const sphere1 = new THREE.Mesh(sphereGeometry, sphereMaterial);
+        sphere1.position.y = 0;
+        group.add(sphere1);
+
+        const sphere2 = sphere1.clone();
+        sphere2.position.y = imaginaryPart * 2;
+        group.add(sphere2);
+
+        group.position.set(realPart, 0, 0);
+
+        return group;
+    }
+
+    function showRiemannSurface() {
+        if (state.showRiemannSurface) return;
+
+        const discriminant = state.b * state.b - 4 * state.a * state.c;
+        
+        if (discriminant >= 0) {
+            console.log('[Riemann] No complex roots to visualize');
+            return false;
+        }
+
+        createRiemannSurface();
+        
+        if (riemannSurface) {
+            scene.add(riemannSurface);
+            state.showRiemannSurface = true;
+            console.log('[Riemann] Riemann surface shown for complex roots');
+            return true;
+        }
+
+        return false;
+    }
+
+    function hideRiemannSurface() {
+        if (!state.showRiemannSurface) return;
+
+        if (riemannSurface) {
+            scene.remove(riemannSurface);
+        }
+        state.showRiemannSurface = false;
+    }
+
+    function updateRiemannSurface() {
+        if (state.showRiemannSurface) {
+            hideRiemannSurface();
+            showRiemannSurface();
+        }
+    }
+
+    function createHeatmap() {
+        if (heatmapPlane) {
+            scene.remove(heatmapPlane);
+            if (heatmapPlane.geometry) heatmapPlane.geometry.dispose();
+            if (heatmapPlane.material) heatmapPlane.material.dispose();
+        }
+
+        const geometry = new THREE.PlaneGeometry(20, 20, 40, 40);
+        
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+
+        const gradient = ctx.createLinearGradient(0, 0, 256, 0);
+        gradient.addColorStop(0, 'rgba(16, 185, 129, 0)');
+        gradient.addColorStop(0.3, 'rgba(99, 102, 241, 0.3)');
+        gradient.addColorStop(0.6, 'rgba(245, 158, 11, 0.5)');
+        gradient.addColorStop(1, 'rgba(239, 68, 68, 0.8)');
+
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, 256, 256);
+
+        heatmapData.forEach(point => {
+            const x = ((point.x + 10) / 20) * 256;
+            const y = ((10 - point.y) / 20) * 256;
+            
+            const intensity = point.confusion_density * 2 + point.attention_density;
+            
+            ctx.beginPath();
+            ctx.arc(x, y, 20 * intensity, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(239, 68, 68, ${intensity * 0.3})`;
+            ctx.fill();
+        });
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.needsUpdate = true;
+
+        const material = new THREE.MeshStandardMaterial({
+            map: texture,
+            transparent: true,
+            opacity: 0.6,
+            side: THREE.DoubleSide
+        });
+
+        heatmapPlane = new THREE.Mesh(geometry, material);
+        heatmapPlane.rotation.x = -Math.PI / 2;
+        heatmapPlane.position.y = 0.01;
+        heatmapPlane.userData.type = 'heatmap';
+
+        return heatmapPlane;
+    }
+
+    function showHeatmap() {
+        if (state.showHeatmap) return;
+
+        createHeatmap();
+        
+        if (heatmapPlane) {
+            scene.add(heatmapPlane);
+            state.showHeatmap = true;
+        }
+    }
+
+    function hideHeatmap() {
+        if (!state.showHeatmap) return;
+
+        if (heatmapPlane) {
+            scene.remove(heatmapPlane);
+        }
+        state.showHeatmap = false;
+    }
+
+    function addHeatmapPoint(x, y, attention = 0, confusion = 0, duration = 0.1) {
+        const existing = heatmapData.find(p => Math.abs(p.x - x) < 0.5 && Math.abs(p.y - y) < 0.5);
+        
+        if (existing) {
+            existing.attention_density = Math.max(existing.attention_density, attention);
+            existing.confusion_density = Math.max(existing.confusion_density, confusion);
+            existing.dwell_time += duration;
+            existing.interaction_count = (existing.interaction_count || 0) + 1;
+        } else {
+            heatmapData.push({
+                x: x,
+                y: y,
+                attention_density: attention,
+                confusion_density: confusion,
+                dwell_time: duration,
+                interaction_count: 1
+            });
+        }
+
+        if (state.showHeatmap) {
+            createHeatmap();
+        }
+    }
+
+    function createHologramOverlay() {
+        if (hologramOverlay) {
+            scene.remove(hologramOverlay);
+            hologramOverlay.children.forEach(child => {
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) child.material.dispose();
+            });
+        }
+
+        hologramOverlay = new THREE.Group();
+        hologramOverlay.userData.type = 'hologram';
+
+        return hologramOverlay;
+    }
+
+    function showRecommendation(recommendation) {
+        createHologramOverlay();
+
+        const type = recommendation.recommendation;
+        const description = recommendation.description;
+
+        if (type === 'show_riemann_surface') {
+            showRiemannSurface();
+            createHologramMessage('复数根可视化', '黎曼曲面已显示 - 观察虚轴上的根位置');
+        } else if (type === 'highlight_vertex') {
+            createHologramMessage('顶点提示', '注意观察抛物线的最高点/最低点');
+        } else if (type === 'animate_asymptotic') {
+            createHologramMessage('渐近行为', '大系数意味着更陡峭的开口');
+        } else if (type === 'step_by_step_guidance') {
+            createHologramMessage('分步指导', '先计算判别式，再确定根的类型');
+        } else if (type === 'simplify_problem') {
+            createHologramMessage('认知减负', '建议从更简单的题目开始练习');
+        }
+
+        if (hologramOverlay.children.length > 0) {
+            scene.add(hologramOverlay);
+        }
+
+        if (callbacks.onRecommendationTriggered) {
+            callbacks.onRecommendationTriggered(recommendation);
+        }
+    }
+
+    function createHologramMessage(title, message) {
+        if (!hologramOverlay) createHologramOverlay();
+
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(0, 0, 512, 128);
+
+        ctx.strokeStyle = '#6366f1';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(2, 2, 508, 124);
+
+        ctx.fillStyle = '#6366f1';
+        ctx.font = 'bold 28px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText(title, 256, 50);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '20px Arial';
+        ctx.fillText(message, 256, 90);
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.needsUpdate = true;
+
+        const geometry = new THREE.PlaneGeometry(4, 1);
+        const material = new THREE.MeshBasicMaterial({
+            map: texture,
+            transparent: true,
+            opacity: 0.9,
+            side: THREE.DoubleSide
+        });
+
+        const messageMesh = new THREE.Mesh(geometry, material);
+        messageMesh.position.set(0, 4, -2);
+        messageMesh.userData.type = 'hologram_message';
+
+        const glowGeometry = new THREE.PlaneGeometry(4.2, 1.2);
+        const glowMaterial = new THREE.MeshBasicMaterial({
+            color: 0x6366f1,
+            transparent: true,
+            opacity: 0.2,
+            side: THREE.DoubleSide
+        });
+        const glow = new THREE.Mesh(glowGeometry, glowMaterial);
+        glow.position.set(0, 4, -2.1);
+        messageMesh.add(glow);
+
+        hologramOverlay.add(messageMesh);
+
+        return messageMesh;
+    }
+
+    function hideHologram() {
+        if (hologramOverlay) {
+            scene.remove(hologramOverlay);
+        }
+    }
+
+    function updateBCIData(data) {
+        const attention = data.attention_score !== undefined ? data.attention_score : 0.5;
+        const confusion = data.confusion_score !== undefined ? data.confusion_score : 0.0;
+        const cognitiveState = data.cognitive_state || 'neutral';
+
+        const prevAttention = state.attentionScore;
+        const prevConfusion = state.confusionScore;
+        const prevState = state.cognitiveState;
+
+        state.attentionScore = attention;
+        state.confusionScore = confusion;
+        state.cognitiveState = cognitiveState;
+
+        bciState.attentionHistory.push(attention);
+        bciState.confusionHistory.push(confusion);
+
+        if (bciState.attentionHistory.length > bciState.maxHistoryLength) {
+            bciState.attentionHistory.shift();
+            bciState.confusionHistory.shift();
+        }
+
+        if (attention !== prevAttention && callbacks.onAttentionChange) {
+            callbacks.onAttentionChange(attention, prevAttention);
+        }
+
+        if (confusion !== prevConfusion && callbacks.onConfusionChange) {
+            callbacks.onConfusionChange(confusion, prevConfusion);
+        }
+
+        if (cognitiveState !== prevState && callbacks.onCognitiveStateChange) {
+            callbacks.onCognitiveStateChange(cognitiveState, prevState);
+        }
+
+        return {
+            attentionChanged: attention !== prevAttention,
+            confusionChanged: confusion !== prevConfusion,
+            stateChanged: cognitiveState !== prevState
+        };
+    }
+
+    function getBCIState() {
+        return {
+            connected: bciState.isConnected,
+            deviceType: bciState.deviceType,
+            attention: state.attentionScore,
+            confusion: state.confusionScore,
+            cognitiveState: state.cognitiveState,
+            attentionHistory: [...bciState.attentionHistory],
+            confusionHistory: [...bciState.confusionHistory]
+        };
+    }
+
+    function recordInteraction(x, y, interactionType, duration = 0.1, target = null) {
+        let attention = 0;
+        let confusion = 0;
+
+        switch (interactionType) {
+            case 'hover':
+                attention = 0.2;
+                confusion = 0;
+                break;
+            case 'click':
+            case 'grab':
+                attention = 0.4;
+                confusion = 0;
+                break;
+            case 'error':
+                attention = 0.3;
+                confusion = 0.5;
+                break;
+            case 'repeat':
+            case 'long_hover':
+                attention = 0.5;
+                confusion = 0.4;
+                break;
+            case 'dwell':
+                attention = 0.1;
+                confusion = 0.1;
+                break;
+        }
+
+        addHeatmapPoint(x, y, attention, confusion, duration);
+
+        if (target === 'complex_roots' || target === 'complex_root') {
+            state.confusionScore = Math.min(1, state.confusionScore + 0.1);
+        } else if (target === 'vertex') {
+            if (interactionType === 'long_hover') {
+                state.confusionScore = Math.min(1, state.confusionScore + 0.05);
+            }
+        }
+
+        return { attention, confusion };
+    }
+
     function animate() {
         animationId = requestAnimationFrame(animate);
         
@@ -550,6 +1063,30 @@ const ThreeEngine = (function() {
 
         if (parabolaMesh) {
             parabolaMesh.position.z = Math.sin(state.time) * 0.1;
+        }
+
+        if (riemannSurface && state.showRiemannSurface) {
+            riemannSurface.rotation.y += 0.005;
+            
+            const pulseScale = 1 + Math.sin(state.time * 0.8) * 0.05;
+            riemannSurface.scale.set(pulseScale, pulseScale, pulseScale);
+
+            if (riemannSurface.material) {
+                riemannSurface.material.opacity = 0.5 + Math.sin(state.time * 1.2) * 0.1;
+            }
+        }
+
+        if (hologramOverlay && hologramOverlay.children.length > 0) {
+            hologramOverlay.rotation.y += 0.002;
+            
+            hologramOverlay.children.forEach(child => {
+                if (child.userData.type === 'hologram_message') {
+                    const pulseOpacity = 0.8 + Math.sin(state.time * 2) * 0.2;
+                    if (child.material) {
+                        child.material.opacity = pulseOpacity;
+                    }
+                }
+            });
         }
 
         if (xrSession) {
@@ -956,6 +1493,16 @@ const ThreeEngine = (function() {
         endXR();
     }
 
+    function getCognitiveState() {
+        return {
+            cognitiveState: state.cognitiveState,
+            attentionScore: state.attentionScore,
+            confusionScore: state.confusionScore,
+            showRiemannSurface: state.showRiemannSurface,
+            showHeatmap: state.showHeatmap
+        };
+    }
+
     return {
         init: init,
         setCoefficients: setCoefficients,
@@ -963,9 +1510,21 @@ const ThreeEngine = (function() {
         setUserRoots: setUserRoots,
         setRealRoots: setRealRoots,
         getState: getState,
+        getCognitiveState: getCognitiveState,
         setCallback: setCallback,
         startXR: startXR,
         endXR: endXR,
+        updateBCIData: updateBCIData,
+        getBCIState: getBCIState,
+        recordInteraction: recordInteraction,
+        showRiemannSurface: showRiemannSurface,
+        hideRiemannSurface: hideRiemannSurface,
+        updateRiemannSurface: updateRiemannSurface,
+        showHeatmap: showHeatmap,
+        hideHeatmap: hideHeatmap,
+        addHeatmapPoint: addHeatmapPoint,
+        showRecommendation: showRecommendation,
+        hideHologram: hideHologram,
         destroy: destroy
     };
 

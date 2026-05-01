@@ -45,7 +45,16 @@ const MathLabApp = (function() {
         pendingRequests: [],
         xrSupported: false,
         vrSupported: false,
-        arSupported: false
+        arSupported: false,
+        bciActive: false,
+        bciSimulation: false,
+        attentionScore: 0.5,
+        confusionScore: 0.0,
+        cognitiveState: 'neutral',
+        bciHistory: [],
+        showRiemannSurface: false,
+        showHeatmap: false,
+        recommendationActive: false
     };
 
     const elements = {
@@ -412,6 +421,26 @@ const MathLabApp = (function() {
             
             state.socket.on('pong', (data) => {
                 console.log('[WebSocket] Heartbeat response');
+            });
+
+            state.socket.on('cognitive_state_update', (data) => {
+                console.log('[BCI] Cognitive state update:', data);
+                handleCognitiveStateUpdate(data);
+            });
+
+            state.socket.on('smart_recommendation', (data) => {
+                console.log('[BCI] Smart recommendation:', data);
+                handleSmartRecommendation(data);
+            });
+
+            state.socket.on('heatmap_data', (data) => {
+                console.log('[BCI] Heatmap data:', data);
+                handleHeatmapData(data);
+            });
+
+            state.socket.on('bci_status', (data) => {
+                console.log('[BCI] Status:', data);
+                handleBCIStatus(data);
             });
         },
         
@@ -2394,11 +2423,334 @@ const MathLabApp = (function() {
         alert(msg);
     }
 
+    function handleCognitiveStateUpdate(data) {
+        if (!data.success) return;
+
+        const prevState = state.cognitiveState;
+        const prevAttention = state.attentionScore;
+        const prevConfusion = state.confusionScore;
+
+        if (data.attention_score !== undefined) {
+            state.attentionScore = data.attention_score;
+        }
+        if (data.confusion_score !== undefined) {
+            state.confusionScore = data.confusion_score;
+        }
+        if (data.cognitive_state) {
+            state.cognitiveState = data.cognitive_state;
+        }
+
+        state.bciHistory.push({
+            timestamp: Date.now(),
+            attention: state.attentionScore,
+            confusion: state.confusionScore,
+            state: state.cognitiveState
+        });
+
+        if (state.bciHistory.length > 100) {
+            state.bciHistory.shift();
+        }
+
+        if (state.renderMode === '3d' && state.threeEngine) {
+            state.threeEngine.updateBCIData({
+                attention_score: state.attentionScore,
+                confusion_score: state.confusionScore,
+                cognitive_state: state.cognitiveState
+            });
+        }
+
+        if (state.cognitiveState !== prevState) {
+            console.log(`[BCI] Cognitive state changed: ${prevState} -> ${state.cognitiveState}`);
+            checkForRecommendations();
+        }
+
+        updateBCIUI();
+    }
+
+    function handleSmartRecommendation(data) {
+        if (!data.recommendation) return;
+
+        console.log('[BCI] Smart recommendation:', data);
+        state.recommendationActive = true;
+
+        if (state.renderMode === '3d' && state.threeEngine) {
+            state.threeEngine.showRecommendation(data);
+        }
+
+        showRecommendationMessage(data);
+    }
+
+    function handleHeatmapData(data) {
+        if (!data.success) return;
+
+        console.log('[BCI] Heatmap data received:', data);
+
+        if (state.renderMode === '3d' && state.threeEngine && data.heatmap) {
+            data.heatmap.forEach(point => {
+                state.threeEngine.addHeatmapPoint(
+                    point.x,
+                    point.y,
+                    point.attention_density || 0,
+                    point.confusion_density || 0,
+                    point.dwell_time || 0.1
+                );
+            });
+        }
+    }
+
+    function handleBCIStatus(data) {
+        console.log('[BCI] Status update:', data);
+        updateBCIUI();
+    }
+
+    function checkForRecommendations() {
+        if (state.cognitiveState === 'confused' || state.cognitiveState === 'high_load') {
+            const discriminant = state.currentQuestion.b * state.currentQuestion.b - 
+                                4 * state.currentQuestion.a * state.currentQuestion.c;
+
+            if (discriminant < 0 && state.confusionScore > 0.3) {
+                if (state.socket && state.socket.connected) {
+                    WebSocketManager.emit('get_recommendation', {
+                        user_id: state.userId,
+                        a: state.currentQuestion.a,
+                        b: state.currentQuestion.b,
+                        c: state.currentQuestion.c,
+                        discriminant: discriminant,
+                        cognitive_state: state.cognitiveState,
+                        attention_score: state.attentionScore,
+                        confusion_score: state.confusionScore
+                    });
+                }
+            }
+        }
+    }
+
+    function showRecommendationMessage(data) {
+        const type = data.recommendation;
+        const description = data.description;
+
+        let message = '';
+        switch (type) {
+            case 'show_riemann_surface':
+                message = '检测到您在复数根概念上有困惑，已显示黎曼曲面辅助理解';
+                break;
+            case 'highlight_vertex':
+                message = '注意观察抛物线的顶点位置';
+                break;
+            case 'animate_asymptotic':
+                message = '观察系数变化对抛物线的影响';
+                break;
+            case 'step_by_step_guidance':
+                message = '建议：先计算判别式，再确定根的类型';
+                break;
+            case 'simplify_problem':
+                message = '建议从更简单的题目开始练习';
+                break;
+            default:
+                message = description || '智能提示已激活';
+        }
+
+        console.log('[BCI] Recommendation:', message);
+    }
+
+    function updateBCIUI() {
+        console.log(`[BCI] Attention: ${Math.round(state.attentionScore * 100)}%, Confusion: ${Math.round(state.confusionScore * 100)}%, State: ${state.cognitiveState}`);
+    }
+
+    const BCISimulator = {
+        isRunning: false,
+        intervalId: null,
+        baseAttention: 0.7,
+        baseConfusion: 0.1,
+
+        start() {
+            if (this.isRunning) return;
+
+            this.isRunning = true;
+            state.bciSimulation = true;
+            state.bciActive = true;
+
+            console.log('[BCI] Simulation started');
+
+            this.intervalId = setInterval(() => {
+                this.generateAndSendData();
+            }, 1000);
+        },
+
+        stop() {
+            if (!this.isRunning) return;
+
+            this.isRunning = false;
+            state.bciSimulation = false;
+
+            if (this.intervalId) {
+                clearInterval(this.intervalId);
+                this.intervalId = null;
+            }
+
+            console.log('[BCI] Simulation stopped');
+        },
+
+        generateAndSendData() {
+            const noise = (Math.random() - 0.5) * 0.1;
+            
+            let attention = this.baseAttention + noise;
+            let confusion = this.baseConfusion + noise;
+
+            const discriminant = state.currentQuestion.b * state.currentQuestion.b - 
+                                4 * state.currentQuestion.a * state.currentQuestion.c;
+            
+            if (discriminant < 0) {
+                confusion = Math.min(0.8, confusion + 0.2);
+                attention = Math.max(0.3, attention - 0.1);
+            }
+
+            attention = Math.max(0, Math.min(1, attention));
+            confusion = Math.max(0, Math.min(1, confusion));
+
+            const alpha = 0.4 + Math.random() * 0.3;
+            const beta = attention * (0.3 + Math.random() * 0.2);
+            const theta = confusion * (0.4 + Math.random() * 0.3);
+            const delta = 0.1 + Math.random() * 0.1;
+            const gamma = 0.05 + Math.random() * 0.1;
+
+            const data = {
+                user_id: state.userId,
+                device_type: 'simulator',
+                timestamp: Date.now(),
+                alpha: alpha,
+                beta: beta,
+                theta: theta,
+                delta: delta,
+                gamma: gamma,
+                attention_score: attention,
+                confusion_score: confusion,
+                cognitive_load: confusion * 0.7 + (1 - attention) * 0.3,
+                engagement: attention * 0.8 + (1 - confusion) * 0.2
+            };
+
+            if (state.socket && state.socket.connected) {
+                WebSocketManager.emit('bci_data', data);
+            }
+
+            handleCognitiveStateUpdate({
+                success: true,
+                attention_score: attention,
+                confusion_score: confusion,
+                cognitive_state: this.detectState(attention, confusion)
+            });
+        },
+
+        detectState(attention, confusion) {
+            if (confusion > 0.5) return 'confused';
+            if (confusion > 0.3 && attention < 0.4) return 'high_load';
+            if (attention > 0.7) return 'focused';
+            if (attention < 0.3) return 'distracted';
+            return 'neutral';
+        },
+
+        toggle() {
+            if (this.isRunning) {
+                this.stop();
+                return false;
+            } else {
+                this.start();
+                return true;
+            }
+        }
+    };
+
+    function toggleBCISimulation() {
+        return BCISimulator.toggle();
+    }
+
+    function sendInteractionRecord(x, y, interactionType, duration = 0.1, target = null) {
+        if (state.socket && state.socket.connected) {
+            WebSocketManager.emit('interaction_record', {
+                user_id: state.userId,
+                x: x,
+                y: y,
+                interaction_type: interactionType,
+                duration: duration,
+                target: target,
+                question_index: state.questionIndex,
+                a: state.currentQuestion.a,
+                b: state.currentQuestion.b,
+                c: state.currentQuestion.c,
+                timestamp: Date.now()
+            });
+        }
+
+        if (state.renderMode === '3d' && state.threeEngine) {
+            state.threeEngine.recordInteraction(x, y, interactionType, duration, target);
+        }
+    }
+
+    function requestHeatmap() {
+        if (state.socket && state.socket.connected) {
+            WebSocketManager.emit('get_heatmap', {
+                user_id: state.userId,
+                recent_only: true,
+                limit: 50
+            });
+        }
+    }
+
+    function toggleHeatmap() {
+        if (!state.threeEngine) return false;
+
+        if (state.showHeatmap) {
+            state.threeEngine.hideHeatmap();
+            state.showHeatmap = false;
+            return false;
+        } else {
+            requestHeatmap();
+            state.threeEngine.showHeatmap();
+            state.showHeatmap = true;
+            return true;
+        }
+    }
+
+    function toggleRiemannSurface() {
+        if (!state.threeEngine) return false;
+
+        const discriminant = state.currentQuestion.b * state.currentQuestion.b - 
+                            4 * state.currentQuestion.a * state.currentQuestion.c;
+
+        if (discriminant >= 0) {
+            console.log('[BCI] No complex roots to visualize');
+            return false;
+        }
+
+        if (state.showRiemannSurface) {
+            state.threeEngine.hideRiemannSurface();
+            state.showRiemannSurface = false;
+            return false;
+        } else {
+            state.threeEngine.showRiemannSurface();
+            state.showRiemannSurface = true;
+            return true;
+        }
+    }
+
     return {
         init: init,
         renderMath: renderMathWithMathJax,
         speak: speak,
-        socket: WebSocketManager
+        socket: WebSocketManager,
+        toggleBCISimulation: toggleBCISimulation,
+        sendInteractionRecord: sendInteractionRecord,
+        toggleHeatmap: toggleHeatmap,
+        toggleRiemannSurface: toggleRiemannSurface,
+        getBCIState: function() {
+            return {
+                active: state.bciActive,
+                simulation: state.bciSimulation,
+                attention: state.attentionScore,
+                confusion: state.confusionScore,
+                cognitiveState: state.cognitiveState
+            };
+        }
     };
 
 })();
