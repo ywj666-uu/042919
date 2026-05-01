@@ -1600,8 +1600,20 @@ const MathLabApp = (function() {
                 question.optimal_view.y_min,
                 question.optimal_view.y_max
             );
+
+            if (question.optimal_view.mode) {
+                state.canvasEngine.setViewMode(question.optimal_view.mode, {
+                    logScaleFactor: question.optimal_view.log_scale_factor,
+                    isLargeCoefficient: question.optimal_view.difficulty_info?.is_large_coefficient,
+                    difficultyInfo: question.optimal_view.difficulty_info
+                });
+            }
         } else {
             state.canvasEngine.recalculateOptimalView();
+        }
+
+        if (question.graph_points && question.graph_points.length > 0) {
+            state.canvasEngine.setPrecomputedPoints(question.graph_points);
         }
 
         const userRoots = [
@@ -2557,11 +2569,104 @@ const MathLabApp = (function() {
         console.log(`[BCI] Attention: ${Math.round(state.attentionScore * 100)}%, Confusion: ${Math.round(state.confusionScore * 100)}%, State: ${state.cognitiveState}`);
     }
 
+    const QuestionDifficultyAnalyzer = {
+        getDiscriminantDifficulty(discriminant) {
+            if (discriminant < -1e-10) {
+                return {
+                    confusion_base: 0.7,
+                    attention_base: 0.35,
+                    description: '复数根 - 高认知负荷'
+                };
+            } else if (Math.abs(discriminant) < 1e-10) {
+                return {
+                    confusion_base: 0.35,
+                    attention_base: 0.55,
+                    description: '重根 - 中等认知负荷'
+                };
+            } else {
+                return {
+                    confusion_base: 0.15,
+                    attention_base: 0.75,
+                    description: '实根 - 低认知负荷'
+                };
+            }
+        },
+
+        getCoefficientDifficulty(a, b, c) {
+            let difficulty = 0;
+
+            const a_abs = Math.abs(a);
+            const b_abs = Math.abs(b);
+            const c_abs = Math.abs(c);
+
+            if (a_abs > 20) {
+                difficulty += 0.35;
+            } else if (a_abs > 10) {
+                difficulty += 0.25;
+            } else if (a_abs > 5) {
+                difficulty += 0.15;
+            } else if (a_abs < 0.5) {
+                difficulty += 0.10;
+            }
+
+            if (b_abs > 20) {
+                difficulty += 0.25;
+            } else if (b_abs > 10) {
+                difficulty += 0.15;
+            }
+
+            if (c_abs > 20) {
+                difficulty += 0.20;
+            } else if (c_abs > 10) {
+                difficulty += 0.10;
+            }
+
+            const isAInteger = Math.abs(a - Math.round(a)) < 1e-10;
+            const isBInteger = Math.abs(b - Math.round(b)) < 1e-10;
+            const isCInteger = Math.abs(c - Math.round(c)) < 1e-10;
+
+            if (!isAInteger) difficulty += 0.10;
+            if (!isBInteger) difficulty += 0.08;
+            if (!isCInteger) difficulty += 0.06;
+
+            if (a < 0) difficulty += 0.05;
+
+            return {
+                difficulty: Math.min(1.0, difficulty),
+                coefficient_magnitude: a_abs + b_abs + c_abs,
+                is_large_coefficient: a_abs > 10 || b_abs > 20 || c_abs > 30
+            };
+        },
+
+        calculateEEGBands(attention, confusion, cognitiveLoad) {
+            const beta = 0.15 + attention * 0.55;
+            const alpha = 0.20 + confusion * 0.45;
+            const theta = 0.10 + confusion * 0.40 + cognitiveLoad * 0.25;
+            const gamma = 0.05 + attention * 0.20;
+            const delta = 0.10 + (1 - attention) * 0.15;
+
+            const total = alpha + beta + theta + delta + gamma;
+
+            return {
+                alpha: alpha / total,
+                beta: beta / total,
+                theta: theta / total,
+                delta: delta / total,
+                gamma: gamma / total
+            };
+        }
+    };
+
     const BCISimulator = {
         isRunning: false,
         intervalId: null,
-        baseAttention: 0.7,
-        baseConfusion: 0.1,
+        tickCount: 0,
+
+        questionStartTime: null,
+        errorCount: 0,
+        retryCount: 0,
+        interactionDensity: 0,
+        lastInteractionTime: null,
 
         start() {
             if (this.isRunning) return;
@@ -2569,8 +2674,13 @@ const MathLabApp = (function() {
             this.isRunning = true;
             state.bciSimulation = true;
             state.bciActive = true;
+            this.tickCount = 0;
 
-            console.log('[BCI] Simulation started');
+            this.questionStartTime = Date.now();
+            this.errorCount = 0;
+            this.retryCount = 0;
+
+            console.log('[BCI] Physics-based simulation started');
 
             this.intervalId = setInterval(() => {
                 this.generateAndSendData();
@@ -2591,42 +2701,103 @@ const MathLabApp = (function() {
             console.log('[BCI] Simulation stopped');
         },
 
-        generateAndSendData() {
-            const noise = (Math.random() - 0.5) * 0.1;
-            
-            let attention = this.baseAttention + noise;
-            let confusion = this.baseConfusion + noise;
+        resetForNewQuestion() {
+            this.questionStartTime = Date.now();
+            this.errorCount = 0;
+            this.retryCount = 0;
+            this.interactionDensity = 0;
+        },
 
-            const discriminant = state.currentQuestion.b * state.currentQuestion.b - 
-                                4 * state.currentQuestion.a * state.currentQuestion.c;
-            
-            if (discriminant < 0) {
-                confusion = Math.min(0.8, confusion + 0.2);
-                attention = Math.max(0.3, attention - 0.1);
+        recordError() {
+            this.errorCount++;
+        },
+
+        recordRetry() {
+            this.retryCount++;
+        },
+
+        recordInteraction() {
+            const now = Date.now();
+            if (this.lastInteractionTime) {
+                const timeDiff = (now - this.lastInteractionTime) / 1000;
+                if (timeDiff < 2) {
+                    this.interactionDensity += 0.1;
+                }
+            }
+            this.lastInteractionTime = now;
+        },
+
+        generateAndSendData() {
+            this.tickCount++;
+
+            const a = state.currentQuestion.a;
+            const b = state.currentQuestion.b;
+            const c = state.currentQuestion.c;
+            const discriminant = b * b - 4 * a * c;
+
+            const discDifficulty = QuestionDifficultyAnalyzer.getDiscriminantDifficulty(discriminant);
+            const coeffDifficulty = QuestionDifficultyAnalyzer.getCoefficientDifficulty(a, b, c);
+
+            const timeOnQuestion = (Date.now() - this.questionStartTime) / 1000;
+            const timeFactor = Math.min(1.0, timeOnQuestion / 60);
+
+            let baseAttention = discDifficulty.attention_base;
+            let baseConfusion = discDifficulty.confusion_base;
+
+            baseConfusion += coeffDifficulty.difficulty * 0.6;
+
+            if (timeFactor > 0.7) {
+                baseConfusion += 0.15;
+                baseAttention -= 0.10;
             }
 
-            attention = Math.max(0, Math.min(1, attention));
-            confusion = Math.max(0, Math.min(1, confusion));
+            const errorFactor = Math.min(0.3, this.errorCount * 0.1);
+            baseConfusion += errorFactor;
+            baseAttention -= errorFactor * 0.5;
 
-            const alpha = 0.4 + Math.random() * 0.3;
-            const beta = attention * (0.3 + Math.random() * 0.2);
-            const theta = confusion * (0.4 + Math.random() * 0.3);
-            const delta = 0.1 + Math.random() * 0.1;
-            const gamma = 0.05 + Math.random() * 0.1;
+            const retryFactor = Math.min(0.2, this.retryCount * 0.07);
+            baseConfusion += retryFactor;
+
+            const interactionFactor = Math.min(0.15, this.interactionDensity);
+            baseConfusion += interactionFactor * 0.5;
+            baseAttention -= interactionFactor * 0.3;
+
+            const attention = Math.max(0.05, Math.min(0.95, baseAttention));
+            const confusion = Math.max(0.0, Math.min(1.0, baseConfusion));
+
+            const cognitiveLoad = confusion * 0.6 + (1 - attention) * 0.3 + coeffDifficulty.difficulty * 0.1;
+            const engagement = attention * 0.7 + (1 - confusion) * 0.2;
+
+            const eegBands = QuestionDifficultyAnalyzer.calculateEEGBands(attention, confusion, cognitiveLoad);
+
+            const cognitiveState = this.detectState(attention, confusion, cognitiveLoad);
 
             const data = {
                 user_id: state.userId,
-                device_type: 'simulator',
+                device_type: 'physics_simulator',
                 timestamp: Date.now(),
-                alpha: alpha,
-                beta: beta,
-                theta: theta,
-                delta: delta,
-                gamma: gamma,
+                question_index: state.questionIndex,
+                a: a,
+                b: b,
+                c: c,
+                discriminant: discriminant,
+                alpha: eegBands.alpha,
+                beta: eegBands.beta,
+                theta: eegBands.theta,
+                delta: eegBands.delta,
+                gamma: eegBands.gamma,
                 attention_score: attention,
                 confusion_score: confusion,
-                cognitive_load: confusion * 0.7 + (1 - attention) * 0.3,
-                engagement: attention * 0.8 + (1 - confusion) * 0.2
+                cognitive_load: Math.min(1.0, cognitiveLoad),
+                engagement: Math.min(1.0, engagement),
+                difficulty_analysis: {
+                    discriminant_difficulty: discDifficulty.description,
+                    coefficient_difficulty: coeffDifficulty.difficulty,
+                    is_large_coefficient: coeffDifficulty.is_large_coefficient,
+                    time_on_question: timeOnQuestion,
+                    error_count: this.errorCount,
+                    retry_count: this.retryCount
+                }
             };
 
             if (state.socket && state.socket.connected) {
@@ -2637,15 +2808,40 @@ const MathLabApp = (function() {
                 success: true,
                 attention_score: attention,
                 confusion_score: confusion,
-                cognitive_state: this.detectState(attention, confusion)
+                cognitive_load: Math.min(1.0, cognitiveLoad),
+                engagement: Math.min(1.0, engagement),
+                cognitive_state: cognitiveState,
+                difficulty_analysis: data.difficulty_analysis
             });
+
+            if (this.tickCount % 10 === 0) {
+                console.log('[BCI] Physics-based data:', {
+                    attention: Math.round(attention * 100) + '%',
+                    confusion: Math.round(confusion * 100) + '%',
+                    state: cognitiveState,
+                    discType: discDifficulty.description,
+                    coeffDiff: Math.round(coeffDifficulty.difficulty * 100) + '%'
+                });
+            }
         },
 
-        detectState(attention, confusion) {
-            if (confusion > 0.5) return 'confused';
-            if (confusion > 0.3 && attention < 0.4) return 'high_load';
-            if (attention > 0.7) return 'focused';
-            if (attention < 0.3) return 'distracted';
+        detectState(attention, confusion, cognitiveLoad) {
+            if (confusion > 0.55 && attention < 0.45) {
+                return 'confused';
+            }
+
+            if (cognitiveLoad > 0.65 && attention > 0.5) {
+                return 'high_load';
+            }
+
+            if (attention > 0.7 && confusion < 0.3) {
+                return 'focused';
+            }
+
+            if (attention < 0.35 && confusion < 0.25) {
+                return 'distracted';
+            }
+
             return 'neutral';
         },
 

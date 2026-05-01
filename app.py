@@ -197,27 +197,127 @@ user_socket_map = {}
 room_users = defaultdict(set)
 
 class AdaptiveCoordinateSystem:
+    LARGE_COEFFICIENT_THRESHOLD_A = 5.0
+    LARGE_COEFFICIENT_THRESHOLD_B = 20.0
+    LARGE_COEFFICIENT_THRESHOLD_C = 30.0
+    Y_RANGE_THRESHOLD = 50.0
+    LOG_SCALE_THRESHOLD = 100.0
+    
+    VISUAL_WEIGHT_VERTEX = 1.0
+    VISUAL_WEIGHT_ROOT = 0.9
+    VISUAL_WEIGHT_Y_INTERCEPT = 0.6
+    VISUAL_WEIGHT_GENERAL = 0.2
+    
     def __init__(self, a=1, b=0, c=0):
         self.a = a
         self.b = b
         self.c = c
-        self.padding_factor = 1.2
+        self.padding_factor = 1.3
         self.min_range = 4.0
-        self.max_range = 100.0
+        self.max_range = 200.0
+        
+        self.mode = 'standard'
+        self.log_scale_factor = 1.0
+        self.focus_region_radius = 5.0
+        self.visual_weights = {}
+        self.critical_regions = []
     
     def set_coefficients(self, a, b, c):
         self.a = a
         self.b = b
         self.c = c
+        self._analyze_difficulty()
+    
+    def _analyze_difficulty(self):
+        a_abs = abs(self.a)
+        b_abs = abs(self.b)
+        c_abs = abs(self.c)
+        
+        discriminant = self.b**2 - 4 * self.a * self.c
+        
+        is_large_coefficient = (
+            a_abs > self.LARGE_COEFFICIENT_THRESHOLD_A or
+            b_abs > self.LARGE_COEFFICIENT_THRESHOLD_B or
+            c_abs > self.LARGE_COEFFICIENT_THRESHOLD_C
+        )
+        
+        vertex_x, vertex_y = self.calculate_vertex()
+        
+        sample_ys = [
+            self.a * (-3)**2 + self.b * (-3) + self.c,
+            self.a * 3**2 + self.b * 3 + self.c,
+            vertex_y
+        ]
+        y_range_estimate = max(sample_ys) - min(sample_ys)
+        
+        if is_large_coefficient or y_range_estimate > self.Y_RANGE_THRESHOLD:
+            if a_abs > 10 or y_range_estimate > self.LOG_SCALE_THRESHOLD:
+                self.mode = 'log_scale'
+                self.log_scale_factor = max(1.0, a_abs / 5.0)
+            else:
+                self.mode = 'focus'
+                self.focus_region_radius = max(3.0, min(8.0, 50.0 / max(a_abs, 0.5)))
+        else:
+            self.mode = 'standard'
+        
+        return {
+            'is_large_coefficient': is_large_coefficient,
+            'y_range_estimate': y_range_estimate,
+            'mode': self.mode,
+            'discriminant': discriminant
+        }
+    
+    def calculate_visual_weights(self):
+        weights = {}
+        
+        vertex_x, vertex_y = self.calculate_vertex()
+        weights['vertex'] = {
+            'x': vertex_x,
+            'y': vertex_y,
+            'weight': self.VISUAL_WEIGHT_VERTEX,
+            'radius': 2.0
+        }
+        
+        roots = self.calculate_roots()
+        for i, r in enumerate(roots):
+            weights[f'root_{i}'] = {
+                'x': r,
+                'y': 0,
+                'weight': self.VISUAL_WEIGHT_ROOT,
+                'radius': 1.5
+            }
+        
+        weights['y_intercept'] = {
+            'x': 0,
+            'y': self.c,
+            'weight': self.VISUAL_WEIGHT_Y_INTERCEPT,
+            'radius': 1.0
+        }
+        
+        self.visual_weights = weights
+        self.critical_regions = list(weights.values())
+        
+        return weights
+    
+    def get_visual_weight_at(self, x):
+        max_weight = self.VISUAL_WEIGHT_GENERAL
+        
+        for region in self.critical_regions:
+            distance = abs(x - region['x'])
+            if distance < region['radius']:
+                weight = region['weight'] * (1 - distance / region['radius'])
+                max_weight = max(max_weight, weight)
+        
+        return max_weight
     
     def calculate_roots(self):
         discriminant = self.b**2 - 4 * self.a * self.c
         
-        if discriminant > 0:
+        if discriminant > 1e-10:
             x1 = (-self.b + math.sqrt(discriminant)) / (2 * self.a)
             x2 = (-self.b - math.sqrt(discriminant)) / (2 * self.a)
             return [x1, x2]
-        elif discriminant == 0:
+        elif abs(discriminant) < 1e-10:
             x = -self.b / (2 * self.a)
             return [x]
         else:
@@ -233,74 +333,259 @@ class AdaptiveCoordinateSystem:
         
         roots = self.calculate_roots()
         for r in roots:
-            points.append((r, 0))
+            points.append((r, 0, 'root'))
         
         vertex_x, vertex_y = self.calculate_vertex()
-        points.append((vertex_x, vertex_y))
+        points.append((vertex_x, vertex_y, 'vertex'))
         
         y_intercept = self.c
-        points.append((0, y_intercept))
+        points.append((0, y_intercept, 'y_intercept'))
         
         return points
     
+    def _transform_y(self, y, center_y=0):
+        if self.mode == 'log_scale':
+            if y >= center_y:
+                offset = y - center_y
+                if offset > 0:
+                    return center_y + math.log(1 + offset / self.log_scale_factor) * self.log_scale_factor
+                else:
+                    return y
+            else:
+                offset = center_y - y
+                if offset > 0:
+                    return center_y - math.log(1 + offset / self.log_scale_factor) * self.log_scale_factor
+                else:
+                    return y
+        return y
+    
+    def _inverse_transform_y(self, transformed_y, center_y=0):
+        if self.mode == 'log_scale':
+            if transformed_y >= center_y:
+                offset = transformed_y - center_y
+                if offset > 0:
+                    return center_y + (math.exp(offset / self.log_scale_factor) - 1) * self.log_scale_factor
+                else:
+                    return transformed_y
+            else:
+                offset = center_y - transformed_y
+                if offset > 0:
+                    return center_y - (math.exp(offset / self.log_scale_factor) - 1) * self.log_scale_factor
+                else:
+                    return transformed_y
+        return transformed_y
+    
     def calculate_optimal_view(self):
+        difficulty_info = self._analyze_difficulty()
+        self.calculate_visual_weights()
+        
         critical_points = self.calculate_critical_points()
         
         if not critical_points:
             return {
                 'x_min': -10, 'x_max': 10,
                 'y_min': -10, 'y_max': 10,
-                'center_x': 0, 'center_y': 0
+                'center_x': 0, 'center_y': 0,
+                'mode': 'standard',
+                'visual_weights': {}
             }
         
         x_values = [p[0] for p in critical_points]
         y_values = [p[1] for p in critical_points]
+        point_types = [p[2] for p in critical_points]
         
-        sample_x = list(range(-100, 101))
-        for x in sample_x:
-            y = self.a * x**2 + self.b * x + self.c
-            y_values.append(y)
+        if self.mode == 'focus':
+            vertex_x, vertex_y = self.calculate_vertex()
+            
+            x_min = vertex_x - self.focus_region_radius
+            x_max = vertex_x + self.focus_region_radius
+            
+            sample_x = [
+                x_min,
+                vertex_x - self.focus_region_radius * 0.5,
+                vertex_x,
+                vertex_x + self.focus_region_radius * 0.5,
+                x_max
+            ]
+            
+            for x in sample_x:
+                y = self.a * x**2 + self.b * x + self.c
+                y_values.append(y)
+            
+            y_min = min(y_values)
+            y_max = max(y_values)
+            
+            x_center = (x_min + x_max) / 2
+            y_center = (y_min + y_max) / 2
+            
+            x_range = x_max - x_min
+            y_range = y_max - y_min
+            
+            max_range = max(x_range, y_range) * self.padding_factor
+            
+            optimal_view = {
+                'x_min': x_center - max_range / 2,
+                'x_max': x_center + max_range / 2,
+                'y_min': y_center - max_range / 2,
+                'y_max': y_center + max_range / 2,
+                'center_x': x_center,
+                'center_y': y_center,
+                'roots': self.calculate_roots(),
+                'vertex': self.calculate_vertex(),
+                'mode': 'focus',
+                'focus_radius': self.focus_region_radius,
+                'visual_weights': self.visual_weights,
+                'difficulty_info': difficulty_info
+            }
+            
+            return optimal_view
         
-        x_min = min(x_values)
-        x_max = max(x_values)
-        y_min = min(y_values)
-        y_max = max(y_values)
+        elif self.mode == 'log_scale':
+            vertex_x, vertex_y = self.calculate_vertex()
+            
+            x_range = max(10.0, self.min_range)
+            x_min = vertex_x - x_range / 2
+            x_max = vertex_x + x_range / 2
+            
+            sample_x = [
+                vertex_x - 5,
+                vertex_x - 2,
+                vertex_x,
+                vertex_x + 2,
+                vertex_x + 5
+            ]
+            
+            raw_y_values = []
+            for x in sample_x:
+                y = self.a * x**2 + self.b * x + self.c
+                raw_y_values.append(y)
+                y_values.append(self._transform_y(y, vertex_y))
+            
+            raw_y_min = min(raw_y_values)
+            raw_y_max = max(raw_y_values)
+            
+            transformed_y_min = min(y_values)
+            transformed_y_max = max(y_values)
+            
+            y_center = (transformed_y_min + transformed_y_max) / 2
+            y_range = transformed_y_max - transformed_y_min
+            
+            max_half = max(x_range / 2, y_range / 2) * self.padding_factor
+            
+            optimal_view = {
+                'x_min': vertex_x - max_half,
+                'x_max': vertex_x + max_half,
+                'y_min': y_center - max_half,
+                'y_max': y_center + max_half,
+                'center_x': vertex_x,
+                'center_y': y_center,
+                'roots': self.calculate_roots(),
+                'vertex': self.calculate_vertex(),
+                'mode': 'log_scale',
+                'log_scale_factor': self.log_scale_factor,
+                'visual_weights': self.visual_weights,
+                'difficulty_info': difficulty_info,
+                'raw_y_range': {
+                    'min': raw_y_min,
+                    'max': raw_y_max
+                }
+            }
+            
+            return optimal_view
         
-        x_range = x_max - x_min
-        y_range = y_max - y_min
-        
-        x_range = max(x_range, self.min_range)
-        y_range = max(y_range, self.min_range)
-        
-        x_center = (x_min + x_max) / 2
-        y_center = (y_min + y_max) / 2
-        
-        x_half = x_range * self.padding_factor / 2
-        y_half = y_range * self.padding_factor / 2
-        
-        max_half = max(x_half, y_half)
-        
-        optimal_view = {
-            'x_min': x_center - max_half,
-            'x_max': x_center + max_half,
-            'y_min': y_center - max_half,
-            'y_max': y_center + max_half,
-            'center_x': x_center,
-            'center_y': y_center,
-            'roots': self.calculate_roots(),
-            'vertex': self.calculate_vertex()
-        }
-        
-        return optimal_view
+        else:
+            sample_x = list(range(-100, 101))
+            for x in sample_x:
+                y = self.a * x**2 + self.b * x + self.c
+                y_values.append(y)
+            
+            x_min = min(x_values)
+            x_max = max(x_values)
+            y_min = min(y_values)
+            y_max = max(y_values)
+            
+            x_range = x_max - x_min
+            y_range = y_max - y_min
+            
+            x_range = max(x_range, self.min_range)
+            y_range = max(y_range, self.min_range)
+            
+            x_center = (x_min + x_max) / 2
+            y_center = (y_min + y_max) / 2
+            
+            x_half = x_range * self.padding_factor / 2
+            y_half = y_range * self.padding_factor / 2
+            
+            max_half = max(x_half, y_half)
+            
+            optimal_view = {
+                'x_min': x_center - max_half,
+                'x_max': x_center + max_half,
+                'y_min': y_center - max_half,
+                'y_max': y_center + max_half,
+                'center_x': x_center,
+                'center_y': y_center,
+                'roots': self.calculate_roots(),
+                'vertex': self.calculate_vertex(),
+                'mode': 'standard',
+                'visual_weights': self.visual_weights,
+                'difficulty_info': difficulty_info
+            }
+            
+            return optimal_view
     
     def generate_parabola_points(self, x_min, x_max, num_points=200):
-        points = []
-        step = (x_max - x_min) / (num_points - 1)
+        self.calculate_visual_weights()
         
-        for i in range(num_points):
-            x = x_min + i * step
-            y = self.a * x**2 + self.b * x + self.c
-            points.append({'x': x, 'y': y})
+        points = []
+        
+        critical_x = [p[0] for p in self.calculate_critical_points()]
+        critical_x.sort()
+        
+        dynamic_x = []
+        
+        for i in range(num_points // 2):
+            t = i / (num_points // 2 - 1)
+            x = x_min + t * (x_max - x_min)
+            dynamic_x.append(x)
+        
+        for cx in critical_x:
+            if x_min <= cx <= x_max:
+                for offset in [-0.5, -0.2, -0.1, 0, 0.1, 0.2, 0.5]:
+                    x = cx + offset
+                    if x_min <= x <= x_max:
+                        dynamic_x.append(x)
+        
+        if len(self.critical_regions) > 0:
+            vertex_x = self.calculate_vertex()[0]
+            for i in range(50):
+                offset = (i - 25) * 0.1
+                x = vertex_x + offset
+                if x_min <= x <= x_max:
+                    dynamic_x.append(x)
+        
+        dynamic_x = sorted(list(set(dynamic_x)))
+        
+        vertex_y = self.calculate_vertex()[1]
+        
+        for x in dynamic_x:
+            raw_y = self.a * x**2 + self.b * x + self.c
+            
+            if self.mode == 'log_scale':
+                display_y = self._transform_y(raw_y, vertex_y)
+            else:
+                display_y = raw_y
+            
+            visual_weight = self.get_visual_weight_at(x)
+            
+            points.append({
+                'x': x,
+                'y': display_y,
+                'raw_y': raw_y,
+                'visual_weight': visual_weight
+            })
+        
+        points.sort(key=lambda p: p['x'])
         
         return points
 

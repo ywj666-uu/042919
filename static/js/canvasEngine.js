@@ -45,7 +45,13 @@ const CanvasEngine = (function() {
         showVertex: true,
         showYIntercept: true,
         showGrid: true,
-        showTickLabels: true
+        showTickLabels: true,
+        viewMode: 'standard',
+        logScaleFactor: 1.0,
+        precomputedPoints: null,
+        vertexY: null,
+        isLargeCoefficient: false,
+        difficultyInfo: null
     };
 
     let interaction = {
@@ -846,38 +852,156 @@ const CanvasEngine = (function() {
     }
 
     function drawParabola() {
-        const points = [];
-        const step = (state.xMax - state.xMin) / 300;
-
-        for (let x = state.xMin; x <= state.xMax; x += step) {
-            const y = state.a * x * x + state.b * x + state.c;
-            points.push({ x: toCanvasX(x), y: toCanvasY(y) });
+        let points = [];
+        
+        if (state.precomputedPoints && state.precomputedPoints.length > 0) {
+            points = state.precomputedPoints.map(p => ({
+                x: toCanvasX(p.x),
+                y: toCanvasY(p.y),
+                rawX: p.x,
+                rawY: p.raw_y || p.y,
+                visualWeight: p.visual_weight || 0.2
+            }));
+        } else {
+            const step = (state.xMax - state.xMin) / 300;
+            for (let x = state.xMin; x <= state.xMax; x += step) {
+                const y = state.a * x * x + state.b * x + state.c;
+                points.push({ 
+                    x: toCanvasX(x), 
+                    y: toCanvasY(y),
+                    rawX: x,
+                    rawY: y,
+                    visualWeight: getVisualWeightAt(x)
+                });
+            }
         }
 
         ctx.save();
 
-        ctx.beginPath();
-        ctx.moveTo(points[0].x, state.padding);
-        for (const p of points) {
-            ctx.lineTo(p.x, Math.max(state.padding, Math.min(height - state.padding, p.y)));
-        }
-        ctx.lineTo(points[points.length - 1].x, state.padding);
-        ctx.closePath();
-        ctx.fillStyle = CONFIG.PARABOLA_FILL;
-        ctx.fill();
+        if (points.length > 0) {
+            ctx.beginPath();
+            ctx.moveTo(points[0].x, state.padding);
+            for (const p of points) {
+                ctx.lineTo(p.x, Math.max(state.padding, Math.min(height - state.padding, p.y)));
+            }
+            ctx.lineTo(points[points.length - 1].x, state.padding);
+            ctx.closePath();
+            ctx.fillStyle = CONFIG.PARABOLA_FILL;
+            ctx.fill();
 
-        ctx.beginPath();
-        ctx.moveTo(points[0].x, points[0].y);
-        for (let i = 1; i < points.length; i++) {
-            ctx.lineTo(points[i].x, points[i].y);
+            ctx.beginPath();
+            ctx.moveTo(points[0].x, points[0].y);
+            for (let i = 1; i < points.length; i++) {
+                ctx.lineTo(points[i].x, points[i].y);
+            }
+            ctx.strokeStyle = CONFIG.PARABOLA_COLOR;
+            ctx.lineWidth = CONFIG.PARABOLA_WIDTH;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+
+            if (state.viewMode === 'log_scale' || state.isLargeCoefficient) {
+                drawModeIndicator();
+            }
         }
-        ctx.strokeStyle = CONFIG.PARABOLA_COLOR;
-        ctx.lineWidth = CONFIG.PARABOLA_WIDTH;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.stroke();
 
         ctx.restore();
+    }
+
+    function getVisualWeightAt(x) {
+        const vertex_x = -state.b / (2 * state.a);
+        const roots = state.realRoots;
+        
+        let max_weight = 0.2;
+        
+        const vertex_distance = Math.abs(x - vertex_x);
+        if (vertex_distance < 2.0) {
+            const weight = 1.0 * (1 - vertex_distance / 2.0);
+            max_weight = Math.max(max_weight, weight);
+        }
+        
+        for (const root of roots) {
+            const root_distance = Math.abs(x - root);
+            if (root_distance < 1.5) {
+                const weight = 0.9 * (1 - root_distance / 1.5);
+                max_weight = Math.max(max_weight, weight);
+            }
+        }
+        
+        const y_intercept_distance = Math.abs(x);
+        if (y_intercept_distance < 1.0) {
+            const weight = 0.6 * (1 - y_intercept_distance / 1.0);
+            max_weight = Math.max(max_weight, weight);
+        }
+        
+        return max_weight;
+    }
+
+    function drawModeIndicator() {
+        ctx.save();
+        
+        const indicatorX = state.padding + 10;
+        const indicatorY = state.padding + 25;
+        
+        let modeText = '';
+        let modeColor = '#6366f1';
+        
+        if (state.viewMode === 'log_scale') {
+            modeText = '对数刻度模式';
+            modeColor = '#8b5cf6';
+        } else if (state.viewMode === 'focus') {
+            modeText = '聚焦模式';
+            modeColor = '#f59e0b';
+        } else if (state.isLargeCoefficient) {
+            modeText = '大系数优化';
+            modeColor = '#ef4444';
+        }
+        
+        if (modeText) {
+            ctx.font = 'bold 12px Arial';
+            ctx.fillStyle = modeColor;
+            ctx.fillText(modeText, indicatorX, indicatorY);
+            
+            if (state.difficultyInfo) {
+                ctx.font = '10px Arial';
+                ctx.fillStyle = '#64748b';
+                ctx.fillText(`系数难度: ${Math.round(state.difficultyInfo.coefficient_difficulty * 100)}%`, 
+                    indicatorX, indicatorY + 16);
+            }
+        }
+        
+        ctx.restore();
+    }
+
+    function setViewMode(mode, options = {}) {
+        state.viewMode = mode;
+        
+        if (options.logScaleFactor !== undefined) {
+            state.logScaleFactor = options.logScaleFactor;
+        }
+        
+        if (options.isLargeCoefficient !== undefined) {
+            state.isLargeCoefficient = options.isLargeCoefficient;
+        }
+        
+        if (options.difficultyInfo !== undefined) {
+            state.difficultyInfo = options.difficultyInfo;
+        }
+    }
+
+    function setPrecomputedPoints(points) {
+        if (points && points.length > 0) {
+            state.precomputedPoints = points;
+            
+            const vertex_x = -state.b / (2 * state.a);
+            const vertex_point = points.find(p => Math.abs(p.x - vertex_x) < 0.5);
+            if (vertex_point) {
+                state.vertexY = vertex_point.y;
+            }
+        } else {
+            state.precomputedPoints = null;
+            state.vertexY = null;
+        }
     }
 
     function drawVertex() {
@@ -1189,6 +1313,9 @@ const CanvasEngine = (function() {
         render: render,
         resize: resize,
         recalculateOptimalView: recalculateOptimalView,
+        setViewMode: setViewMode,
+        setPrecomputedPoints: setPrecomputedPoints,
+        getVisualWeightAt: getVisualWeightAt,
         destroy: destroy
     };
 
